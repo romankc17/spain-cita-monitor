@@ -24,15 +24,15 @@ Use macOS or Linux with Python 3.10 or newer, a graphical desktop and internet
 access. Linux also needs Python's venv package and `unzip` for the browser download.
 Stop any older runner before switching a computer over.
 
-Clone the shared branch once.
+Clone the repository once.
 
 ```bash
-git clone --branch shared-monitor https://github.com/romankc17/spain-cita-monitor.git
+git clone https://github.com/romankc17/spain-cita-monitor.git
 cd spain-cita-monitor
 ```
 
-For an existing checkout, run `git fetch origin` and `git switch shared-monitor`.
-On subsequent updates, stop the runner and run `git pull --ff-only`.
+To update an existing checkout, stop the runner and run `git switch main`
+followed by `git pull --ff-only`.
 
 On each computer, set up the private files once.
 
