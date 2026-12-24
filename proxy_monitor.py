@@ -27,7 +27,7 @@ from shared_database import SharedDatabase, proxy_job_key
 from proxy_health import RELIABILITY_FIELDS, SUCCESS_WINDOW_MS, quarantine_deadline, recently_successful, track_reliability
 from monitor_settings import (MIN_CHECK_INTERVAL_SECONDS, SESSION_PROXY_HOSTS, apply_countdown_reset, browser_request_path, countdown_not_before, disabled_marker,
                               lock_proxy_settings, quarantine_reset_path, read_countdown_reset, read_location, read_quarantine_reset,
-                              try_manual_check)
+                              set_proxies_disabled, try_manual_check)
 
 ROOT = Path(__file__).resolve().parent
 STATUS_FIELDS = {"running", "pendingAt", "preparingAt", "kind", "checks", "lastCheck", "message",
@@ -928,7 +928,7 @@ class Controller:
             if self.shared_database is not None:
                 try:
                     token, retry_ms = self.shared_database.claim(
-                        self.shared_job_keys[tag], max(MIN_CHECK_INTERVAL_SECONDS, interval), math.ceil(target_gap))
+                        self.shared_job_keys[tag], max(MIN_CHECK_INTERVAL_SECONDS, interval), math.ceil(target_gap), tag=tag)
                 except OSError:
                     logging.warning('Shared database unavailable. Check dispatch paused.')
                     return {'granted': False, 'retryAt': round(time.time() * 1000) + 30000}
@@ -1001,7 +1001,7 @@ class BrowserSession:
         self.direct_api = controller.prepare_ahead and not manual and extension_setup is None and parsed.hostname != 'pr.oxylabs.io'
         self.process = self.server = self.relay = None
         self.bandwidth_sample = None
-        self.ownership = ProxyOwnership(proxy, self.directory / 'profile')
+        self.ownership = ProxyOwnership(proxy, self.directory / 'profile', shared=controller.shared_database is not None)
         self.next_start = 0
         self.next_inspection_start = 0
         self.started_at = 0
@@ -1285,7 +1285,7 @@ def run_manual_check(proxy, tag, binary, runtime, province, *, shared_database=N
             session.close()
 
 
-def run_proxy_inspection(proxy, binary, runtime, province, tag):
+def run_proxy_inspection(proxy, binary, runtime, province, tag, *, shared_database=None):
     pid_file = runtime / 'monitor.pid'
     def runner_id():
         try:
@@ -1296,7 +1296,7 @@ def run_proxy_inspection(proxy, binary, runtime, province, tag):
     initial_runner = runner_id()
     with tempfile.TemporaryDirectory(prefix='inspect-', dir=runtime) as name:
         directory = Path(name)
-        session = BrowserSession(proxy, binary, directory, 300, Controller(directory),
+        session = BrowserSession(proxy, binary, directory, 300, Controller(directory, shared_database=shared_database),
                                  province, inspection_runtime=runtime, tag=tag)
         try:
             session.start()
@@ -1310,7 +1310,7 @@ def run_proxy_inspection(proxy, binary, runtime, province, tag):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--proxies', type=Path, default=ROOT / 'proxies.txt')
+    parser.add_argument('--proxies', type=Path, help='Local proxy file for standalone use')
     parser.add_argument('--browser', default=os.environ.get('ICP_BROWSER_BINARY'))
     parser.add_argument('--interval', type=int, default=MIN_CHECK_INTERVAL_SECONDS, help='Seconds between starts per proxy (default: 30)')
     parser.add_argument('--runtime-dir', type=Path, default=ROOT / 'tmp/proxy-monitor')
@@ -1330,8 +1330,25 @@ def main():
             parser.error(f'Health snapshot unavailable: {type(error).__name__}')
         print(json.dumps(snapshot, indent=2))
         return
-    proxies = load_proxies(args.proxies)
-    tags = proxy_tags(proxies, args.proxies)
+    try:
+        shared_database = SharedDatabase.configured()
+        if args.require_shared and shared_database is None:
+            parser.error('Shared database configuration is required')
+        if shared_database is not None:
+            if args.proxies is not None:
+                parser.error('Shared mode uses the Supabase proxy list. Omit --proxies.')
+            shared_database.check()
+            entries = shared_database.read_proxies()
+            if not entries:
+                parser.error('The shared proxy list is empty')
+            tags = [tag for tag, _, _ in entries]
+            proxies = [url for _, url, _ in entries]
+        else:
+            path = args.proxies or ROOT / 'proxies.txt'
+            proxies = load_proxies(path)
+            tags = proxy_tags(proxies, path)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     identities = []
     for proxy in proxies:
         parsed = urlparse(proxy)
@@ -1343,11 +1360,6 @@ def main():
     if args.interval < MIN_CHECK_INTERVAL_SECONDS:
         parser.error(f'--interval must be at least {MIN_CHECK_INTERVAL_SECONDS} seconds per proxy')
     try:
-        shared_database = SharedDatabase.configured()
-        if args.require_shared and shared_database is None:
-            parser.error('Shared database configuration is required')
-        if shared_database is not None and not args.inspect_proxy:
-            shared_database.check()
         binary = browser_binary(args.browser)
     except (OSError, ValueError) as error:
         parser.error(str(error))
@@ -1357,10 +1369,12 @@ def main():
     if selected_proxy:
         for proxy, tag in zip(proxies, tags):
             if tag == selected_proxy:
+                if shared_database is not None and args.manual_proxy and not entries[tags.index(tag)][2]:
+                    parser.error('The selected proxy is disabled in Supabase')
                 mode = read_location(args.runtime_dir, args.province)
                 province = args.province if mode == 'alternate' else mode
                 if args.inspect_proxy:
-                    run_proxy_inspection(proxy, binary, args.runtime_dir, province, tag)
+                    run_proxy_inspection(proxy, binary, args.runtime_dir, province, tag, shared_database=shared_database)
                 else:
                     run_manual_check(proxy, tag, binary, args.runtime_dir, province, shared_database=shared_database)
                 return
@@ -1388,6 +1402,9 @@ def main():
         process_lock.close()
         parser.error(str(error))
     controller.upgrade_quarantines()
+    if shared_database is not None:
+        for enabled in (True, False):
+            set_proxies_disabled(args.runtime_dir, [tag for tag, _, active in entries if active == enabled], not enabled)
     sessions = [BrowserSession(proxy, binary, args.runtime_dir, args.interval, controller, args.province, tag=tag)
                 for proxy, tag in zip(proxies, tags)]
     controller.proxy_order = [session.tag for session in sessions]

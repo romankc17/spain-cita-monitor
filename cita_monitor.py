@@ -629,8 +629,7 @@ def load_proxies(path):
 SESSION_TAG_PREFIX = '# session-ids: '
 
 
-def proxy_tags(proxies, path=None):
-    session_only = set()
+def proxy_tags(proxies, path=None, *, session_only=()):
     if path is not None and Path(path).exists():
         session_only = {line.removeprefix(SESSION_TAG_PREFIX).strip()
                         for line in Path(path).read_text(encoding='utf-8').splitlines()

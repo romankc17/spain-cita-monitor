@@ -67,32 +67,34 @@ def connect(config_dir):
     # The runner reads the private file, so Chrome never inherits the database URL.
     os.environ.pop('SPAIN_DATABASE_URL', None)
     print('Connected to Spain Monitor on Supabase.', flush=True)
+    return database
 
 
-def configure_inputs(config_dir, province):
-    from cita_monitor import load_proxies, load_roster
+def configure_inputs(config_dir, province, database):
+    from cita_monitor import load_roster
     from monitor_settings import read_location
 
-    for name in ('applicants.json', 'proxies.txt'):
-        target = ROOT / name
-        if not target.exists():
-            source = config_dir / name
-            if not source.is_file():
-                raise SystemExit(f'Missing {name}. Copy it here or use --config-dir.')
-            save_private(target, source.read_bytes())
-        target.chmod(0o600)
-    roster = load_roster(ROOT / 'applicants.json')
+    target = ROOT / 'applicants.json'
+    if not target.exists():
+        source = config_dir / target.name
+        if not source.is_file():
+            raise SystemExit('Missing applicants.json. Copy it here or use --config-dir.')
+        save_private(target, source.read_bytes())
+    target.chmod(0o600)
+    roster = load_roster(target)
     runtime = ROOT / 'tmp' / f'proxy-monitor-{province.lower()}'
     location = read_location(runtime, province)
     # The existing browser bridge reads the Barcelona record for either location.
     if not any(entry.get('province_code') == 8 for entry in roster):
         raise SystemExit('applicants.json needs the Barcelona applicant (province_code 8).')
-    proxies = load_proxies(ROOT / 'proxies.txt')
-    for proxy in proxies:
+    proxies = database.read_proxies()
+    if not any(enabled for _, _, enabled in proxies):
+        raise SystemExit('Supabase has no enabled proxies.')
+    for _, proxy, _ in proxies:
         parsed = urlsplit(proxy)
         if parsed.scheme not in {'http', 'https'} or not parsed.hostname or not parsed.username:
-            raise SystemExit('proxies.txt must contain authenticated HTTP(S) proxies.')
-    print(f'Loaded {len(proxies)} proxies for {location}.', flush=True)
+            raise SystemExit('Supabase must contain authenticated HTTP(S) proxies.')
+    print(f'Loaded {len(proxies)} proxies from Supabase for {location}.', flush=True)
     return runtime
 
 
@@ -145,7 +147,7 @@ def install_browser():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config-dir', type=Path, default=ROOT,
-                        help='Folder containing .spain-database-url, applicants.json and proxies.txt')
+                        help='Folder containing .spain-database-url and applicants.json')
     parser.add_argument('--browser', type=Path, help='Use an existing Chrome for Testing or Chromium executable')
     parser.add_argument('--province', choices=['Madrid', 'Barcelona'], default='Barcelona')
     parser.add_argument('--check', action='store_true', help='Set up and verify without starting the monitor')
@@ -159,8 +161,8 @@ def main():
     os.chdir(ROOT)
     from proxy_monitor import browser_binary
 
-    connect(config_dir)
-    runtime = configure_inputs(config_dir, args.province)
+    database = connect(config_dir)
+    runtime = configure_inputs(config_dir, args.province, database)
     binary = browser_binary(browser or install_browser())
     subprocess.run([binary, '--version'], check=True)
     if args.check:

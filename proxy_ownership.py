@@ -18,13 +18,14 @@ class ProxyInUse(RuntimeError):
 
 
 class ProxyOwnership:
-    def __init__(self, proxy, profile):
+    def __init__(self, proxy, profile, *, shared=False):
         parsed = urlparse(proxy)
         port = parsed.port or (443 if parsed.scheme == 'https' else 80)
         self.endpoint = f'{parsed.hostname}:{port}'
         self.ownership_id = proxy if parsed.hostname in SESSION_PROXY_HOSTS else self.endpoint
         self.profile = Path(profile).resolve()
         self.proxy = proxy
+        self.shared = shared
         self.handle = None
 
     def acquire(self):
@@ -44,7 +45,7 @@ class ProxyOwnership:
             # not necessarily hold our flock. Check their actual process too.
             digests = {hashlib.sha256(self.proxy.encode()).hexdigest()[:12]}
             proxy_file = ROOT / 'proxies.txt'
-            if proxy_file.exists():
+            if not self.shared and proxy_file.exists():
                 from cita_monitor import load_proxies
                 for proxy in load_proxies(proxy_file):
                     parsed = urlparse(proxy)

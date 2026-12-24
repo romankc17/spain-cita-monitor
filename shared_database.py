@@ -62,9 +62,42 @@ class SharedDatabase:
         with self.connect() as connection:
             connection.execute('select claim_id from spain_monitor.pool where id').fetchone()
 
-    def claim(self, job_key, interval, gap):
+    def read_proxies(self):
+        with self.connect() as connection:
+            return connection.execute(
+                'select tag, url, enabled from spain_monitor.proxies order by position'
+            ).fetchall()
+
+    def add_proxies(self, entries):
+        with self.connect() as connection:
+            connection.cursor().executemany(
+                'insert into spain_monitor.proxies (tag, url, enabled) values (%s, %s, %s)', entries)
+
+    def change_proxies(self, tags, *, enabled=None):
+        with self.connect() as connection:
+            if enabled is None:
+                result = connection.execute('delete from spain_monitor.proxies where tag = any(%s)', (tags,))
+            else:
+                result = connection.execute(
+                    'update spain_monitor.proxies set enabled = %s where tag = any(%s)', (enabled, tags))
+            if result.rowcount != len(tags):
+                raise ValueError('The shared proxy list changed. Refresh and try again.')
+
+    def update_proxy(self, tag, url):
+        with self.connect() as connection:
+            result = connection.execute('update spain_monitor.proxies set url = %s where tag = %s', (url, tag))
+            if result.rowcount != 1:
+                raise ValueError('The selected proxy is no longer available.')
+
+    def claim(self, job_key, interval, gap, *, tag=None):
         token = uuid4()
         with self.connect() as connection:
+            if tag is not None:
+                row = connection.execute(
+                    'select url from spain_monitor.proxies where tag = %s and enabled for share', (tag,)
+                ).fetchone()
+                if not row or proxy_job_key(row[0]) != job_key:
+                    return None, 30000
             retry_ms, = connection.execute(
                 'select spain_monitor.claim(%s, %s, %s, %s)', (job_key, token, interval, gap)
             ).fetchone()

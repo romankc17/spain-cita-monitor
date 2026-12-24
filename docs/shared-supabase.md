@@ -3,7 +3,7 @@
 Every participating computer connects to the same Supabase Postgres project.
 The scheduled runner and dashboard **Check** action use the same database claim.
 A recurring job is identified by its proxy endpoint and, for providers with
-named sessions, its session username. Postgres receives only a hash of that key.
+named sessions, its session username. The scheduler stores a hash of that key.
 The shared scheduler allows one active check across the pool, enforces the
 configured per-job interval, and preserves the pool's minimum gap.
 
@@ -16,8 +16,9 @@ outcome if its connection drops.
 ## Configure the computers
 
 The Spain Monitor project
-already has the [migration](../supabase/migrations/202612240001_shared_monitor.sql)
-and a restricted `spain_runner` login. Use the connection file from the computer that already runs the shared monitor.
+already has the [scheduler](../supabase/migrations/202612240001_shared_monitor.sql),
+[proxy list](../supabase/migrations/202612240002_shared_proxies.sql) and a restricted
+`spain_runner` login. Use the connection file from the computer that already runs the shared monitor.
 
 Use macOS or Linux with Python 3.10 or newer, a graphical desktop and internet
 access. Linux also needs Python's venv package and `unzip` for the browser download.
@@ -25,7 +26,7 @@ Stop any older runner before switching a computer over.
 
 1. Extract the setup archive or copy the updated checkout, including the
    [Supabase CA certificate](../supabase/prod-ca-2021.crt).
-2. Transfer `.spain-database-url`, `applicants.json` and `proxies.txt` privately
+2. Transfer `.spain-database-url` and `applicants.json` privately
    from the Mac into a folder on the new computer. The first file is hidden.
    Use the restricted runner connection file from the project root.
 3. In the extracted directory, run the command below with the private folder's path.
@@ -42,10 +43,12 @@ stop. After setup, run `python3 setup_monitor.py` to restart.
 Use `--check` to verify setup without starting checks, `--province Madrid` for
 Madrid instead of the default Barcelona, or `--browser /path/to/chromium` to use
 an existing browser. Saved location settings take precedence for that runtime.
-If all three files are already in the project root, omit `--config-dir`. The
+If both files are already in the project root, omit `--config-dir`. The
 script can also read the URL from `SPAIN_DATABASE_URL` or a hidden prompt.
 When the database is unavailable, the runner pauses check dispatch.
 
-The dashboard's booking preferences are shared in this mode. Applicant records,
-proxy credentials, browser sessions and
-machine-specific dashboard logs stay on each computer.
+Supabase stores booking preferences, proxy credentials and enabled settings.
+The monitor reads the list on startup and checks that a proxy is enabled before
+granting a job. Restart the runners after adding proxies, changing credentials
+or enabling a previously disabled proxy. Applicant records, browser sessions,
+dashboard categories and logs stay on each computer.

@@ -415,16 +415,16 @@ def read_health(runtime):
     return source
 
 
-def configured_proxies(path=None, categories=None):
-    path = Path(path) if path is not None else ROOT / 'proxies.txt'
+def configured_proxies(path=None, categories=None, *, entries=None):
     categories = categories or {}
-    if not path.exists():
-        return {}
-    if not any(line.strip() and not line.lstrip().startswith('#') for line in path.read_text().splitlines()):
-        return {}
+    if entries is None:
+        path = Path(path) if path is not None else ROOT / 'proxies.txt'
+        if not path.exists() or not any(line.strip() and not line.lstrip().startswith('#') for line in path.read_text().splitlines()):
+            return {}
+        values = load_proxies(path)
+        entries = zip(proxy_tags(values, path), values, [None] * len(values))
     result = {}
-    values = load_proxies(path)
-    for value, tag in zip(values, proxy_tags(values, path)):
+    for tag, value, enabled in entries:
         parsed = urlsplit(value)
         identifier = proxy_id(tag)
         if not identifier:
@@ -444,6 +444,8 @@ def configured_proxies(path=None, categories=None):
                  f'Webshare {parsed.port}' if identifier.startswith('WS-') else f'Port {identifier}')
         result[tag] = {'label': label, 'residential': residential,
                        'category': categories.get(identifier) or ('oxylabs_mobile' if oxylabs_mobile else 'oxylabs_residential' if oxylabs_residential else inferred_proxy_category(identifier, residential))}
+        if enabled is not None:
+            result[tag]['disabled'] = not enabled
     return result
 
 
@@ -525,7 +527,7 @@ def snapshot(runtime, source=None, configured=None, categories=None):
                  f'SOAX Residential / Mobile {identifier[3:]}' if identifier.startswith('SX-') else
                  f'Decodo Spain {identifier[3:].replace("-", " · ")}' if identifier.startswith('ES-') else
                  f"Webshare {tag.rsplit(':', 1)[1]}" if identifier.startswith('WS-') else f'Port {identifier}')
-        disabled = disabled_marker(runtime, tag).exists()
+        disabled = configured.get(tag, {}).get('disabled', disabled_marker(runtime, tag).exists())
         mode = row.get('mode') if row.get('mode') in MODES else 'stopped'
         if not loaded:
             mode = 'not_loaded'
@@ -668,8 +670,9 @@ class MonitorUnavailable(ValueError):
 
 
 class MonitorControl:
-    def __init__(self, runtime):
+    def __init__(self, runtime, *, shared_database=None):
         self.runtime = Path(runtime).resolve()
+        self.shared_database = shared_database
         self.lock = threading.RLock()
         self.proxy_path = ROOT / 'proxies.txt'
         self.categories_path = self.runtime / 'proxy-categories.json'
@@ -677,6 +680,8 @@ class MonitorControl:
         self.manual_processes = {}
         self.binary = ROOT / 'tmp/chrome-for-testing-157/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'
         self.runner_arguments = [str(ROOT / 'proxy_monitor.py'), '--province', 'Madrid']
+        if shared_database is not None:
+            self.runner_arguments.insert(1, '--require-shared')
         self.runtime_arguments = ['--runtime-dir', str(self.runtime), '--browser', str(self.binary)]
 
     def owned_pid(self):
@@ -690,8 +695,10 @@ class MonitorControl:
         runtime = re.escape(' '.join(self.runtime_arguments))
         return pid if re.search(rf' {runner} --interval [1-9][0-9]* {runtime}$', command) else None
 
-    def configured(self):
-        rows = configured_proxies(self.proxy_path, read_proxy_categories(self.categories_path))
+    def configured(self, entries=None):
+        if entries is None and self.shared_database is not None:
+            entries = self.shared_database.read_proxies()
+        rows = configured_proxies(self.proxy_path, read_proxy_categories(self.categories_path), entries=entries)
         catalog = category_catalog(self.categories_path)
         for row in rows.values():
             if 'category' in row and row['category'] not in catalog:
@@ -727,11 +734,15 @@ class MonitorControl:
             return message
 
     def delete_proxies(self, ports, health):
-        original = self.proxy_path.read_text() if self.proxy_path.exists() else ''
-        lines = original.splitlines(keepends=True)
-        indices = [i for i, line in enumerate(lines) if line.strip() and not line.lstrip().startswith('#')]
-        values = load_proxies(self.proxy_path) if indices else []
-        tags = proxy_tags(values, self.proxy_path)
+        if self.shared_database is not None:
+            tags = [tag for tag, _, _ in self.shared_database.read_proxies()]
+            indices = range(len(tags))
+        else:
+            original = self.proxy_path.read_text() if self.proxy_path.exists() else ''
+            lines = original.splitlines(keepends=True)
+            indices = [i for i, line in enumerate(lines) if line.strip() and not line.lstrip().startswith('#')]
+            values = load_proxies(self.proxy_path) if indices else []
+            tags = proxy_tags(values, self.proxy_path)
         chosen = set(ports)
         remove = {i: tag for i, tag in zip(indices, tags) if proxy_id(tag) in chosen}
         if len(remove) != len(chosen) or {proxy_id(tag) for tag in remove.values()} != chosen:
@@ -742,13 +753,14 @@ class MonitorControl:
             raise ValueError('Stop the monitor before deleting loaded proxies. You can disable them while it runs.')
         if any(proc.poll() is None for tag, proc in self.manual_processes.items() if tag in remove.values()):
             raise ValueError('Close the selected proxy browsers before deleting them.')
-        surviving = {tag.partition('#')[0] for i, tag in zip(indices, tags) if i not in remove}
-        removed_endpoints = {tag.partition('#')[0] for tag in remove.values()}
-        # Keep the marker in the same atomic write as the credentials.
-        for index, tag in remove.items():
-            lines[index] = f'{SESSION_TAG_PREFIX}{tag}\n' if tag in surviving else ''
-        obsolete = {SESSION_TAG_PREFIX + endpoint for endpoint in removed_endpoints - surviving}
-        updated = ''.join(line for line in lines if line.rstrip() not in obsolete)
+        if self.shared_database is None:
+            surviving = {tag.partition('#')[0] for i, tag in zip(indices, tags) if i not in remove}
+            removed_endpoints = {tag.partition('#')[0] for tag in remove.values()}
+            # Keep the marker in the same atomic write as the credentials.
+            for index, tag in remove.items():
+                lines[index] = f'{SESSION_TAG_PREFIX}{tag}\n' if tag in surviving else ''
+            obsolete = {SESSION_TAG_PREFIX + endpoint for endpoint in removed_endpoints - surviving}
+            updated = ''.join(line for line in lines if line.rstrip() not in obsolete)
         assignments = read_proxy_categories(self.categories_path)
         markers = [marker(self.runtime, tag) for tag in remove.values()
                    for marker in (request_path, browser_request_path, disabled_marker, quarantine_reset_path)]
@@ -756,12 +768,18 @@ class MonitorControl:
         try:
             for path in saved:
                 path.unlink()
-            write_private(self.proxy_path, updated)
             write_proxy_categories(self.categories_path, {k: v for k, v in assignments.items() if k not in chosen})
-        except OSError:
-            write_private(self.proxy_path, original)
+            if self.shared_database is not None:
+                self.shared_database.change_proxies(list(remove.values()))
+            else:
+                write_private(self.proxy_path, updated)
+        except (OSError, ValueError):
+            if self.shared_database is None:
+                write_private(self.proxy_path, original)
             for path, content in saved.items():
                 write_private(path, content)
+            if self.shared_database is not None:
+                write_proxy_categories(self.categories_path, assignments)
             raise
         return 'Proxy deleted.' if len(ports) == 1 else f'{len(ports)} proxies deleted.'
 
@@ -780,10 +798,15 @@ class MonitorControl:
             health = read_health(self.runtime)
             if health.get('possibleSlotProxy'):
                 raise ValueError('A possible slot needs review; proxy changes are locked.')
-            configured = self.configured()
-            previous_text = self.proxy_path.read_text() if self.proxy_path.exists() else None
-            existing_values = (load_proxies(self.proxy_path) if previous_text and
-                               any(line.strip() and not line.lstrip().startswith('#') for line in previous_text.splitlines()) else [])
+            entries_in_db = self.shared_database.read_proxies() if self.shared_database is not None else None
+            configured = self.configured(entries_in_db)
+            previous_text = None
+            if entries_in_db is not None:
+                existing_values = [value for _, value, _ in entries_in_db]
+            else:
+                previous_text = self.proxy_path.read_text() if self.proxy_path.exists() else None
+                existing_values = (load_proxies(self.proxy_path) if previous_text and
+                                   any(line.strip() and not line.lstrip().startswith('#') for line in previous_text.splitlines()) else [])
 
             def identity(value):
                 parsed = urlsplit(value)
@@ -837,7 +860,9 @@ class MonitorControl:
                     automatic_sessions += 1
                 seen.add(key)
                 prepared_values.append(normalized)
-            tags = proxy_tags(existing_values + prepared_values, self.proxy_path)[len(existing_values):]
+            session_only = {tag.partition('#')[0] for tag in configured if '#' in tag}
+            path = self.proxy_path if entries_in_db is None else None
+            tags = proxy_tags(existing_values + prepared_values, path, session_only=session_only)[len(existing_values):]
             prepared = [(value, tag, proxy_id(tag)) for value, tag in zip(prepared_values, tags)]
             if len(configured) + len(prepared) > 500:
                 raise ValueError('The proxy pool is limited to 500 entries.')
@@ -850,15 +875,19 @@ class MonitorControl:
             text = (previous_text or '') + separator + ''.join(normalized + '\n' for normalized, _, _ in prepared)
             new_categories = {identifier: category for _, _, identifier in prepared}
             try:
-                write_private(self.proxy_path, text)
+                if self.shared_database is None:
+                    write_private(self.proxy_path, text)
                 write_proxy_categories(self.categories_path, {**previous_categories, **new_categories})
                 for _, tag, _ in prepared:
                     set_proxy_disabled(self.runtime, tag, not enabled)
+                if self.shared_database is not None:
+                    self.shared_database.add_proxies([(tag, value, enabled) for value, tag, _ in prepared])
             except OSError:
-                if previous_text is None:
-                    self.proxy_path.unlink(missing_ok=True)
-                else:
-                    write_private(self.proxy_path, previous_text)
+                if self.shared_database is None:
+                    if previous_text is None:
+                        self.proxy_path.unlink(missing_ok=True)
+                    else:
+                        write_private(self.proxy_path, previous_text)
                 write_proxy_categories(self.categories_path, previous_categories, catalog)
                 for tag, existed in marker_existed.items():
                     marker = disabled_marker(self.runtime, tag)
@@ -885,6 +914,10 @@ class MonitorControl:
                 raise ValueError('Choose a currently configured proxy.')
             tag = mapping[port]
             normalized, _ = normalize_proxy(tag.partition('#')[0], username, password)
+            if self.shared_database is not None:
+                self.shared_database.update_proxy(tag, normalized)
+                record_proxy_management(self.runtime, [port], 'credentials')
+                return f'{configured[tag]["label"]} credentials updated. Restart the monitor to use them.'
             lines = self.proxy_path.read_text().splitlines()
             entries = []
             for index, line in enumerate(lines):
@@ -933,9 +966,14 @@ class MonitorControl:
                 record_proxy_management(self.runtime, ports, 'categorized', category)
                 return f'{len(ports)} proxies assigned to {proxy_category_label(category)}.'
             disabled = action == 'disable'
-            set_proxies_disabled(self.runtime, [mapping[port] for port in ports], disabled)
+            self.set_disabled([mapping[port] for port in ports], disabled)
             record_proxy_actions(self.runtime, ports, disabled)
             return f"{len(ports)} proxies {'disabled' if disabled else 'enabled'}. Active checks finish normally; cooldowns are preserved."
+
+    def set_disabled(self, tags, disabled):
+        if self.shared_database is not None:
+            self.shared_database.change_proxies(tags, enabled=not disabled)
+        set_proxies_disabled(self.runtime, tags, disabled)
 
     def act(self, action, port=None, mode=None):
         with self.lock:
@@ -970,7 +1008,10 @@ class MonitorControl:
                 if not self.binary.is_file():
                     raise MonitorUnavailable('Chrome for Testing 157 is missing. Restore it in tmp/chrome-for-testing-157 before starting the monitor.')
                 try:
-                    load_proxies(self.proxy_path)
+                    if self.shared_database is None:
+                        load_proxies(self.proxy_path)
+                    elif not configured:
+                        raise MonitorUnavailable('No shared proxies are configured.')
                 except SystemExit as error:
                     raise MonitorUnavailable('No proxies are configured.') from error
                 arguments = [*self.runner_arguments, '--interval', str(MIN_CHECK_INTERVAL_SECONDS), *self.runtime_arguments]
@@ -1010,11 +1051,11 @@ class MonitorControl:
                 when = 'It will rejoin the normal schedule.' if pid else 'It will apply when the monitor next starts.'
                 return f"{row['label']} quarantine reset requested. {when}"
             if action == 'disable-proxy':
-                set_proxy_disabled(self.runtime, tag, True)
+                self.set_disabled([tag], True)
                 record_proxy_actions(self.runtime, [port], True)
                 return f"{row['label']} disabled for future checks. Any check already started can finish."
             if action == 'enable-proxy':
-                set_proxy_disabled(self.runtime, tag, False)
+                self.set_disabled([tag], False)
                 record_proxy_actions(self.runtime, [port], False)
                 return f"{row['label']} enabled. Existing cooldowns still apply."
             if action == 'open-proxy':
@@ -1277,7 +1318,7 @@ def make_server(runtime, port=8766, *, tailnet_origin=None, shared_database=None
         raise ValueError('Expected a Tailscale Serve origin such as https://dashboard.tail1234.ts.net')
     server = ThreadingHTTPServer(('127.0.0.1', port), DashboardHandler)
     server.runtime = Path(runtime)
-    server.control = MonitorControl(runtime)
+    server.control = MonitorControl(runtime, shared_database=shared_database)
     server.shared_database = shared_database
     server.token = secrets.token_urlsafe(32)
     server.tailnet_origin = tailnet_origin

@@ -196,7 +196,7 @@ function confirmDeletion(ports,current=null){
  const count=rows.length===1?'1 proxy':rows.length+' proxies';
  $('delete-title').textContent=current?'Delete “'+categories[current]+'”?':'Delete '+count+'?';
  $('delete-description').textContent=current?count+' will move to Other. No connections or credentials will be removed.':
-  'This permanently removes the listed connections and credentials from the proxy file, including selections outside the current filters. History is retained.';
+  'This permanently removes the listed connections and credentials from the configured pool, including selections outside the current filters. History is retained.';
  $('delete-list').replaceChildren(...rows.map(row=>node('li',row.label+' · '+row.id)));
  $('delete-error').hidden=true;
  $('confirm-delete').textContent=current?'Delete category':'Delete '+count;
