@@ -26,25 +26,24 @@ Stop any older runner before switching a computer over.
 
 1. Extract the setup archive or copy the updated checkout, including the
    [Supabase CA certificate](../supabase/prod-ca-2021.crt).
-2. Transfer `.spain-database-url` and `applicants.json` privately
-   from the Mac into a folder on the new computer. The first file is hidden.
-   Use the restricted runner connection file from the project root.
-3. In the extracted directory, run the command below with the private folder's path.
+2. Put your local `applicants.json` in the project folder.
+3. Open `.spain-database-url` in the same folder with a text editor. Paste the
+   full restricted connection URL from the original Mac's file as a single line
+   and save it. The filename starts with a dot, so it may be hidden.
+4. From the project folder, run
 
 ```bash
-python3 setup_monitor.py --config-dir ~/spain-private
+python3 setup_monitor.py
 ```
 
-The script copies missing private files with mode `600`, creates `.venv`, installs
-the Python dependencies and downloads Chrome for Testing 157 if needed. It verifies
-the Supabase connection before launching the foreground monitor. Press Ctrl+C to
-stop. After setup, run `python3 setup_monitor.py` to restart.
+The installer creates `.venv`, installs the dependencies and downloads Chrome
+for Testing if needed. It verifies the connection before launching the monitor.
+Press Ctrl+C to stop. Use `--check` to verify setup without starting checks,
+`--province Madrid` to switch from Barcelona, or `--browser /path/to/chromium`
+to use an existing browser.
 
-Use `--check` to verify setup without starting checks, `--province Madrid` for
-Madrid instead of the default Barcelona, or `--browser /path/to/chromium` to use
-an existing browser. Saved location settings take precedence for that runtime.
-If both files are already in the project root, omit `--config-dir`. The
-script can also read the URL from `SPAIN_DATABASE_URL` or a hidden prompt.
+If you already have the dependencies and Chrome for Testing, you can launch
+the runner directly with `python3 proxy_monitor.py --require-shared --browser /path/to/chromium`.
 When the database is unavailable, the runner pauses check dispatch.
 
 Supabase stores booking preferences, proxy credentials and enabled settings.

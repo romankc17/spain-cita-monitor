@@ -1,11 +1,9 @@
 """Install and start the Spain Monitor on macOS or Linux."""
 
 import argparse
-import getpass
 import os
 import platform
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -28,24 +26,13 @@ def install_dependencies():
                     '--quiet', '-r', str(ROOT / 'requirements.txt')], check=True)
 
 
-def save_private(path, data):
-    with path.open('xb') as stream:
-        stream.write(data)
-    path.chmod(0o600)
-
-
-def connect(config_dir):
+def connect():
     from shared_database import SharedDatabase
 
-    source = CONFIG if CONFIG.exists() else config_dir / CONFIG.name
-    if source.is_file():
-        url = source.read_text().strip()
-    elif os.environ.get('SPAIN_DATABASE_URL'):
-        url = os.environ['SPAIN_DATABASE_URL'].strip()
-    elif sys.stdin.isatty():
-        url = getpass.getpass('Paste the Spain Monitor connection string (hidden): ').strip()
-    else:
-        raise SystemExit('Provide .spain-database-url or SPAIN_DATABASE_URL.')
+    if not CONFIG.is_file():
+        raise SystemExit('Paste the connection URL into .spain-database-url in this folder.')
+    CONFIG.chmod(0o600)
+    url = CONFIG.read_text().strip()
 
     try:
         parsed = urlsplit(url)
@@ -61,25 +48,19 @@ def connect(config_dir):
         raise SystemExit(f'Missing {CERTIFICATE}. Restore it from the setup archive.')
     database = SharedDatabase(url)
     database.check()
-    if not CONFIG.exists():
-        save_private(CONFIG, (url + '\n').encode())
-    CONFIG.chmod(0o600)
-    # The runner reads the private file, so Chrome never inherits the database URL.
+    # Use the verified file even if the shell has a different database URL.
     os.environ.pop('SPAIN_DATABASE_URL', None)
     print('Connected to Spain Monitor on Supabase.', flush=True)
     return database
 
 
-def configure_inputs(config_dir, province, database):
+def configure_inputs(province, database):
     from cita_monitor import load_roster
     from monitor_settings import read_location
 
     target = ROOT / 'applicants.json'
-    if not target.exists():
-        source = config_dir / target.name
-        if not source.is_file():
-            raise SystemExit('Missing applicants.json. Copy it here or use --config-dir.')
-        save_private(target, source.read_bytes())
+    if not target.is_file():
+        raise SystemExit('Put applicants.json in the project folder.')
     target.chmod(0o600)
     roster = load_roster(target)
     runtime = ROOT / 'tmp' / f'proxy-monitor-{province.lower()}'
@@ -146,23 +127,20 @@ def install_browser():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--config-dir', type=Path, default=ROOT,
-                        help='Folder containing .spain-database-url and applicants.json')
     parser.add_argument('--browser', type=Path, help='Use an existing Chrome for Testing or Chromium executable')
     parser.add_argument('--province', choices=['Madrid', 'Barcelona'], default='Barcelona')
     parser.add_argument('--check', action='store_true', help='Set up and verify without starting the monitor')
     args = parser.parse_args()
     if sys.platform not in {'darwin', 'linux'} or sys.version_info < (3, 10):
         parser.error('Use Python 3.10 or later on macOS or Linux.')
-    config_dir = args.config_dir.expanduser().resolve()
     browser = args.browser.expanduser().resolve() if args.browser else os.environ.get('ICP_BROWSER_BINARY')
     os.umask(0o077)
     install_dependencies()
     os.chdir(ROOT)
     from proxy_monitor import browser_binary
 
-    database = connect(config_dir)
-    runtime = configure_inputs(config_dir, args.province, database)
+    database = connect()
+    runtime = configure_inputs(args.province, database)
     binary = browser_binary(browser or install_browser())
     subprocess.run([binary, '--version'], check=True)
     if args.check:
