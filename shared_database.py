@@ -70,6 +70,13 @@ class SharedDatabase:
                 'select tag, url, enabled from spain_monitor.proxies order by position'
             ).fetchall()
 
+    def read_applicants(self):
+        with self.connect() as connection:
+            row = connection.execute('select roster from spain_monitor.applicants where id').fetchone()
+        if not row:
+            raise ValueError('The shared applicant roster is empty.')
+        return row[0]
+
     def add_proxies(self, entries):
         with self.connect() as connection:
             connection.cursor().executemany(

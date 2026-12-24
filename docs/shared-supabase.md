@@ -17,8 +17,9 @@ outcome if its connection drops.
 
 The Spain Monitor project
 already has the [scheduler](../supabase/migrations/202612240001_shared_monitor.sql),
-[proxy list](../supabase/migrations/202612240002_shared_proxies.sql) and a restricted
-`spain_runner` login. Use the connection file from the computer that already runs the shared monitor.
+[proxy list](../supabase/migrations/202612240002_shared_proxies.sql),
+[applicant roster](../supabase/migrations/202612240003_shared_applicants.sql)
+and a restricted `spain_runner` login. The runner can read the roster but cannot change it.
 
 Use macOS or Linux with Python 3.10 or newer, a graphical desktop and internet
 access. Linux also needs Python's venv package and `unzip` for the browser download.
@@ -34,10 +35,10 @@ cd spain-cita-monitor
 To update an existing checkout, stop the runner and run `git switch main`
 followed by `git pull --ff-only`.
 
-On each computer, put `applicants.json` in the project folder. Copy
-`monitor.config.example.json` to `monitor.config.json` once and paste the full
-restricted connection URL into `database_url`. The local config is ignored by Git.
-If you already have `.spain-database-url`, leave `database_url` set to `null`.
+Run `./run-monitor` and paste the full restricted database URL at the hidden
+prompt. After verifying the connection, the launcher saves the URL in the
+Git-ignored `monitor.config.json` with mode `600`. Existing installations can
+keep using `.spain-database-url` or a configured `database_url`.
 
 ```json
 {
@@ -67,8 +68,10 @@ to stop. Use `./run-monitor --check` for verification without appointment checks
 Restart after editing the config. When the database is unavailable, the runner
 pauses check dispatch.
 
-Supabase stores booking preferences, proxy credentials and enabled settings.
+Supabase stores the applicant roster, booking preferences, proxy credentials
+and enabled settings. The monitor loads the applicant into memory at startup.
+Restart after changing the roster in Supabase.
 The monitor reads the list on startup and checks that a proxy is enabled before
 granting a job. Restart the runners after adding proxies, changing credentials
-or enabling a previously disabled proxy. Applicant records, browser sessions,
+or enabling a previously disabled proxy. Browser sessions,
 dashboard categories and logs stay on each computer.

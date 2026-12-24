@@ -1,6 +1,8 @@
 """Install and start the Spain Monitor on macOS or Linux."""
 
 import argparse
+import getpass
+import json
 import os
 import platform
 import re
@@ -26,14 +28,19 @@ def install_dependencies():
 
 
 def connect(settings):
+    from monitor_settings import MONITOR_CONFIG
     from shared_database import CONFIG, SharedDatabase
 
     url = settings.get('database_url')
-    if url is None:
-        if not CONFIG.is_file():
-            raise SystemExit('Set database_url in monitor.config.json or provide .spain-database-url.')
+    prompted = False
+    if url is None and CONFIG.is_file():
         CONFIG.chmod(0o600)
         url = CONFIG.read_text().strip()
+    if url is None:
+        if not sys.stdin.isatty():
+            raise SystemExit('Set database_url in monitor.config.json or provide .spain-database-url.')
+        url = getpass.getpass('Paste the Spain Monitor database URL (hidden): ').strip()
+        prompted = True
 
     try:
         parsed = urlsplit(url)
@@ -49,6 +56,12 @@ def connect(settings):
         raise SystemExit(f'Missing {CERTIFICATE}. Restore it from the setup archive.')
     database = SharedDatabase(url)
     database.check()
+    if prompted:
+        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+            pending = Path(directory) / MONITOR_CONFIG.name
+            pending.write_text(json.dumps({**settings, 'database_url': url}, indent=2) + '\n')
+            pending.chmod(0o600)
+            pending.replace(MONITOR_CONFIG)
     # Use the verified file even if the shell has a different database URL.
     os.environ.pop('SPAIN_DATABASE_URL', None)
     print('Connected to Spain Monitor on Supabase.', flush=True)
@@ -56,18 +69,8 @@ def connect(settings):
 
 
 def configure_inputs(province, runtime, database):
-    from cita_monitor import load_roster
     from monitor_settings import read_location
-
-    target = ROOT / 'applicants.json'
-    if not target.is_file():
-        raise SystemExit('Put applicants.json in the project folder.')
-    target.chmod(0o600)
-    roster = load_roster(target)
     location = read_location(runtime, province)
-    # The existing browser bridge reads the Barcelona record for either location.
-    if not any(entry.get('province_code') == 8 for entry in roster):
-        raise SystemExit('applicants.json needs the Barcelona applicant (province_code 8).')
     proxies = database.read_proxies()
     if not any(enabled for _, _, enabled in proxies):
         raise SystemExit('Supabase has no enabled proxies.')
@@ -160,6 +163,10 @@ def main():
         parser.error(str(error))
     subprocess.run([binary, '--version'], check=True)
     if args.check:
+        from notification_bridge import applicant_for_form
+
+        applicant_for_form(database.read_applicants())
+        print('Verified the shared applicant record.')
         print(f'Interval: {interval} seconds. Runtime directory: {runtime}')
         print('Setup verified. Run again without --check to start the monitor.')
         return

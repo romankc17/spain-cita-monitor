@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 
 from cita_monitor import SUPPORT_ID_PATTERN, load_proxies, lock_owner_alive, proxy_tags
 from api_monitor import ApiCheckBridge, ApiCheckError
-from notification_bridge import AlertHandler, make_server
+from notification_bridge import AlertHandler, applicant_for_form, make_server
 from proxy_relay import AuthenticatedProxyRelay
 from proxy_ownership import ProxyInUse, ProxyOwnership
 from shared_database import SharedDatabase, proxy_job_key
@@ -456,6 +456,7 @@ class Controller:
         self.health_dirty = True
         self.found_proxy = None
         self.shared_database = shared_database
+        self.applicant = applicant_for_form(shared_database.read_applicants()) if shared_database is not None else None
         self.shared_job_keys = {}
         self.shared_claims = {}
         output = directory / 'status.json'
@@ -1094,7 +1095,8 @@ class BrowserSession:
             self.reset_session_reliability(rotated_at)
         port_file = self.directory / 'bridge-port.txt'
         bridge_port = int(port_file.read_text()) if port_file.exists() else 0
-        self.server = make_server(extension_id(extension), port=bridge_port, applicant_file=ROOT / 'applicants.json')
+        self.server = make_server(extension_id(extension), port=bridge_port, applicant=self.controller.applicant,
+                                  applicant_file=ROOT / 'applicants.json' if self.controller.shared_database is None else None)
         self.server.RequestHandlerClass = StatusHandler
         self.server.report_status = self.report_status
         self.server.site_pause_until = self.controller.site_pause_until
@@ -1406,7 +1408,7 @@ def run_monitor(*, province, interval, runtime_dir, binary, shared_database, ent
     try:
         controller = Controller(runtime_dir, len(proxies), province, prepare_ahead=True, adaptive_pacing=True,
                                 serial_checks=serial_checks, shared_database=shared_database)
-    except ValueError as error:
+    except (OSError, ValueError) as error:
         process_lock.close()
         raise SystemExit(str(error))
     controller.upgrade_quarantines()

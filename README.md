@@ -5,7 +5,7 @@ Checks the Spanish ICP+ site for TIE fingerprint appointments in Barcelona and M
 ## Shared monitor
 
 For multiple computers, follow the [shared Supabase setup](docs/shared-supabase.md).
-Copy `monitor.config.example.json` to `monitor.config.json` and set the database URL. Keep `applicants.json` in the project folder and run `./run-monitor`.
+Run `./run-monitor` and paste the restricted database URL at the first-run prompt. The shared runner loads the applicant and proxy list from Supabase.
 The setup command verifies the database before starting the monitor.
 
 ## Standalone monitor

@@ -22,6 +22,22 @@ ALERTS = {
 }
 
 
+def applicant_for_form(roster):
+    if not isinstance(roster, list):
+        raise ValueError('Invalid applicant roster.')
+    applicant = next((a for a in roster if isinstance(a, dict) and a.get("province_code") == 8), None)
+    if not applicant:
+        raise ValueError('The Barcelona applicant is missing.')
+    data = {key: applicant.get(key) for key in ("nie", "name", "nationality")}
+    if not all(isinstance(v, str) and v.strip() for v in data.values()) or not re.fullmatch(
+            r"[XYZ][0-9]{7}[A-Z]", data["nie"]):
+        raise ValueError('The Barcelona applicant is incomplete or invalid.')
+    year = applicant.get("birth_year")
+    if type(year) in {str, int} and re.fullmatch(r"[0-9]{4}", str(year)):
+        data["birth_year"] = str(year)
+    return data
+
+
 class AlertHandler(BaseHTTPRequestHandler):
     def log_message(self, format_string, *args):
         # Do not log request headers, URLs or authentication tokens.
@@ -58,23 +74,15 @@ class AlertHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/applicant":
-            if not self.authorized_origin() or not self.server.applicant_file or not secrets.compare_digest(
+            if not self.authorized_origin() or not (self.server.applicant_file or self.server.applicant) or not secrets.compare_digest(
                     self.headers.get("Authorization", ""), f"Bearer {self.server.token}"):
                 self.reply(403, {"error": "Applicant access is disabled or unauthorized"})
                 return
             try:
-                roster = json.loads(self.server.applicant_file.read_text())
-                if not isinstance(roster, list):
-                    raise ValueError
-                applicant = next(a for a in roster if isinstance(a, dict) and a.get("province_code") == 8)
-                data = {key: applicant[key] for key in ("nie", "name", "nationality")}
-                if not all(isinstance(v, str) and v.strip() for v in data.values()) or not re.fullmatch(
-                        r"[XYZ][0-9]{7}[A-Z]", data["nie"]):
-                    raise ValueError
-                year = applicant.get("birth_year")
-                if type(year) in {str, int} and re.fullmatch(r"[0-9]{4}", str(year)):
-                    data["birth_year"] = str(year)
-            except (OSError, ValueError, KeyError, TypeError, StopIteration):
+                data = self.server.applicant
+                if data is None:
+                    data = applicant_for_form(json.loads(self.server.applicant_file.read_text()))
+            except (OSError, ValueError, TypeError):
                 self.reply(503, {"error": "Saved Barcelona applicant is unavailable"})
                 return
             self.reply(200, data)
@@ -83,7 +91,7 @@ class AlertHandler(BaseHTTPRequestHandler):
             self.reply(403, {"error": "Request rejected"})
             return
         self.reply(200, {"ready": True, "token": self.server.token,
-                         "applicantEnabled": bool(self.server.applicant_file)})
+                         "applicantEnabled": bool(self.server.applicant_file or self.server.applicant)})
 
     def do_POST(self):
         if self.path != "/alert" or not self.authorized_origin() or not secrets.compare_digest(
@@ -115,7 +123,7 @@ class AlertHandler(BaseHTTPRequestHandler):
             self.reply(200 if sent else 502, {"sent": bool(sent)})
 
 
-def make_server(extension_id, port=8765, send_mail=send_slot_email, applicant_file=None):
+def make_server(extension_id, port=8765, send_mail=send_slot_email, applicant_file=None, *, applicant=None):
     if not re.fullmatch("[a-p]{32}", extension_id):
         raise ValueError("Expected the 32-letter Chrome extension ID")
     server = ThreadingHTTPServer(("127.0.0.1", port), AlertHandler)
@@ -126,6 +134,7 @@ def make_server(extension_id, port=8765, send_mail=send_slot_email, applicant_fi
     server.last_sent = {}
     server.send_mail = send_mail
     server.applicant_file = Path(applicant_file) if applicant_file else None
+    server.applicant = applicant
     return server
 
 
