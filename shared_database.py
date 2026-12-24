@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
-from monitor_settings import SESSION_PROXY_HOSTS
+from monitor_settings import SESSION_PROXY_HOSTS, read_monitor_config
 
 CONFIG = Path(__file__).resolve().with_name('.spain-database-url')
 
@@ -31,6 +31,8 @@ class SharedDatabase:
     @classmethod
     def configured(cls):
         connection_string = os.environ.get('SPAIN_DATABASE_URL')
+        if connection_string is None:
+            connection_string = read_monitor_config().get('database_url')
         if connection_string is None:
             try:
                 connection_string = CONFIG.read_text().strip()

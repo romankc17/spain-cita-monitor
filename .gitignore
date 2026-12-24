@@ -29,3 +29,4 @@ tmp/
 
 # Shared Postgres connection string.
 .spain-database-url
+monitor.config.json

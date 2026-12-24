@@ -1341,14 +1341,28 @@ def main():
             entries = shared_database.read_proxies()
             if not entries:
                 parser.error('The shared proxy list is empty')
-            tags = [tag for tag, _, _ in entries]
-            proxies = [url for _, url, _ in entries]
         else:
             path = args.proxies or ROOT / 'proxies.txt'
             proxies = load_proxies(path)
-            tags = proxy_tags(proxies, path)
+            entries = [(tag, url, True) for tag, url in zip(proxy_tags(proxies, path), proxies)]
     except (OSError, ValueError) as error:
         parser.error(str(error))
+    if args.interval < MIN_CHECK_INTERVAL_SECONDS:
+        parser.error(f'--interval must be at least {MIN_CHECK_INTERVAL_SECONDS} seconds per proxy')
+    try:
+        binary = browser_binary(args.browser)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    run_monitor(province=args.province, interval=args.interval, runtime_dir=args.runtime_dir,
+                binary=binary, shared_database=shared_database, entries=entries,
+                require_shared=args.require_shared, serial_checks=args.serial_checks,
+                manual_proxy=args.manual_proxy, inspect_proxy=args.inspect_proxy)
+
+
+def run_monitor(*, province, interval, runtime_dir, binary, shared_database, entries,
+                require_shared=False, serial_checks=False, manual_proxy=None, inspect_proxy=None):
+    tags = [tag for tag, _, _ in entries]
+    proxies = [url for _, url, _ in entries]
     identities = []
     for proxy in proxies:
         parsed = urlparse(proxy)
@@ -1356,70 +1370,64 @@ def main():
         endpoint = f'{parsed.hostname}:{port}'
         identities.append((endpoint, parsed.username or '') if parsed.hostname in SESSION_PROXY_HOSTS else (endpoint, ''))
     if len(identities) != len(set(identities)) or len(tags) != len(set(tags)):
-        parser.error('The proxy list contains duplicate endpoints or FloppyData sessions')
-    if args.interval < MIN_CHECK_INTERVAL_SECONDS:
-        parser.error(f'--interval must be at least {MIN_CHECK_INTERVAL_SECONDS} seconds per proxy')
-    try:
-        binary = browser_binary(args.browser)
-    except (OSError, ValueError) as error:
-        parser.error(str(error))
-    args.runtime_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    args.runtime_dir.chmod(0o700)
-    selected_proxy = args.manual_proxy or args.inspect_proxy
+        raise SystemExit('The proxy list contains duplicate endpoints or FloppyData sessions')
+    runtime_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    runtime_dir.chmod(0o700)
+    selected_proxy = manual_proxy or inspect_proxy
     if selected_proxy:
         for proxy, tag in zip(proxies, tags):
             if tag == selected_proxy:
-                if shared_database is not None and args.manual_proxy and not entries[tags.index(tag)][2]:
-                    parser.error('The selected proxy is disabled in Supabase')
-                mode = read_location(args.runtime_dir, args.province)
-                province = args.province if mode == 'alternate' else mode
-                if args.inspect_proxy:
-                    run_proxy_inspection(proxy, binary, args.runtime_dir, province, tag, shared_database=shared_database)
+                if shared_database is not None and manual_proxy and not entries[tags.index(tag)][2]:
+                    raise SystemExit('The selected proxy is disabled in Supabase')
+                mode = read_location(runtime_dir, province)
+                province = province if mode == 'alternate' else mode
+                if inspect_proxy:
+                    run_proxy_inspection(proxy, binary, runtime_dir, province, tag, shared_database=shared_database)
                 else:
-                    run_manual_check(proxy, tag, binary, args.runtime_dir, province, shared_database=shared_database)
+                    run_manual_check(proxy, tag, binary, runtime_dir, province, shared_database=shared_database)
                 return
-        parser.error('The requested proxy is not configured')
-    province_file = args.runtime_dir / 'province.txt'
-    if province_file.exists() and province_file.read_text().strip() != args.province:
-        parser.error('Use a separate runtime directory for each province')
-    province_file.write_text(args.province + '\n')
+        raise SystemExit('The requested proxy is not configured')
+    province_file = runtime_dir / 'province.txt'
+    if province_file.exists() and province_file.read_text().strip() != province:
+        raise SystemExit('Use a separate runtime directory for each province')
+    province_file.write_text(province + '\n')
     province_file.chmod(0o600)
-    process_lock = (args.runtime_dir / 'monitor.pid').open('a+')
+    process_lock = (runtime_dir / 'monitor.pid').open('a+')
     try:
         fcntl.flock(process_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         process_lock.close()
-        parser.error('A monitor is already using this runtime directory')
+        raise SystemExit('A monitor is already using this runtime directory')
     process_lock.seek(0); process_lock.truncate()
     process_lock.write(str(os.getpid()) + '\n'); process_lock.flush()
-    (args.runtime_dir / 'monitor.pid').chmod(0o600)
+    (runtime_dir / 'monitor.pid').chmod(0o600)
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
     logging.getLogger().addFilter(RepeatedResultFilter())
     try:
-        controller = Controller(args.runtime_dir, len(proxies), args.province, prepare_ahead=True, adaptive_pacing=True,
-                                serial_checks=args.serial_checks, shared_database=shared_database)
+        controller = Controller(runtime_dir, len(proxies), province, prepare_ahead=True, adaptive_pacing=True,
+                                serial_checks=serial_checks, shared_database=shared_database)
     except ValueError as error:
         process_lock.close()
-        parser.error(str(error))
+        raise SystemExit(str(error))
     controller.upgrade_quarantines()
     if shared_database is not None:
         for enabled in (True, False):
-            set_proxies_disabled(args.runtime_dir, [tag for tag, _, active in entries if active == enabled], not enabled)
-    sessions = [BrowserSession(proxy, binary, args.runtime_dir, args.interval, controller, args.province, tag=tag)
+            set_proxies_disabled(runtime_dir, [tag for tag, _, active in entries if active == enabled], not enabled)
+    sessions = [BrowserSession(proxy, binary, runtime_dir, interval, controller, province, tag=tag)
                 for proxy, tag in zip(proxies, tags)]
     controller.proxy_order = [session.tag for session in sessions]
     if controller.found_proxy:
-        write_health(controller, sessions, args.province, args.interval, running=False)
+        write_health(controller, sessions, province, interval, running=False)
         logging.warning('A saved possible-slot result requires review; no browsers or checks started')
         process_lock.close()
         return
-    if args.require_shared:
-        (args.runtime_dir / 'dashboard-paused.json').unlink(missing_ok=True)
+    if require_shared:
+        (runtime_dir / 'dashboard-paused.json').unlink(missing_ok=True)
     startup_gap = BROWSER_START_GAP_SECONDS
     # Keep larger pools within the host's memory budget while retaining each browser profile.
     browser_limit = min(12, len(sessions))
     for session in sessions:
-        remaining = max(0, restart_not_before(controller.saved_statuses.get(session.tag, {}), args.interval,
+        remaining = max(0, restart_not_before(controller.saved_statuses.get(session.tag, {}), interval,
                                             controller.prepare_ahead) - time.time())
         session.next_start = time.monotonic() + remaining
         logging.info('[%s] Startup eligible in %s seconds; browser starts remain staggered', session.tag, round(remaining))
@@ -1434,7 +1442,7 @@ def main():
             controller.sync_quarantine_resets(sessions)
             controller.sync_countdown_reset(sessions)
             controller.ready_tags = ready_proxy_tags(sessions, controller)
-            positions = {tag: index for index, tag in enumerate(controller.resource_order(args.interval))}
+            positions = {tag: index for index, tag in enumerate(controller.resource_order(interval))}
             ordered_sessions = sorted(sessions, key=lambda session: positions.get(session.tag, len(sessions)))
             for session in ordered_sessions:
                 if controller.found_proxy:
@@ -1484,7 +1492,7 @@ def main():
                     elif opening:
                         session.next_inspection_start = time.monotonic() + 30
             if controller.health_dirty or time.monotonic() >= next_health:
-                write_health(controller, sessions, args.province, args.interval)
+                write_health(controller, sessions, province, interval)
                 next_health = time.monotonic() + 15
             time.sleep(1)
     except KeyboardInterrupt:
@@ -1492,7 +1500,7 @@ def main():
     finally:
         for session in sessions:
             session.close()
-        write_health(controller, sessions, args.province, args.interval, running=False)
+        write_health(controller, sessions, province, interval, running=False)
         if sleep_guard:
             sleep_guard.terminate(); sleep_guard.wait()
         process_lock.close()

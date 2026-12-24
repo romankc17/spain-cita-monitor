@@ -34,27 +34,38 @@ cd spain-cita-monitor
 To update an existing checkout, stop the runner and run `git switch main`
 followed by `git pull --ff-only`.
 
-On each computer, set up the private files once.
+On each computer, put `applicants.json` in the project folder. Copy
+`monitor.config.example.json` to `monitor.config.json` once and paste the full
+restricted connection URL into `database_url`. The local config is ignored by Git.
+If you already have `.spain-database-url`, leave `database_url` set to `null`.
 
-1. Put your local `applicants.json` in the project folder.
-2. Open `.spain-database-url` in the same folder with a text editor. Paste the
-   full restricted connection URL from the original Mac's file as a single line
-   and save it. The filename starts with a dot, so it may be hidden.
-3. From the project folder, run
+```json
+{
+  "province": "Barcelona",
+  "interval": 30,
+  "browser": null,
+  "runtime_dir": null,
+  "database_url": null
+}
+```
+
+Choose Barcelona or Madrid. The interval is in seconds per proxy, with a
+minimum of 30. Leave `browser` as `null` for automatic Chrome for Testing setup,
+or supply an executable path. The default runtime directory is
+`tmp/proxy-monitor-barcelona` or `tmp/proxy-monitor-madrid`. Use a separate
+directory for each province. Relative paths start at the project root.
+
+Start or restart the monitor with
 
 ```bash
 ./run-monitor
 ```
 
-The installer creates `.venv`, installs the dependencies and downloads Chrome
-for Testing if needed. It verifies the connection before launching the monitor.
-Press Ctrl+C to stop. Use `--check` to verify setup without starting checks,
-`--province Madrid` to switch from Barcelona, or `--browser /path/to/chromium`
-to use an existing browser.
-
-If you already have the dependencies and Chrome for Testing, you can launch
-the runner directly with `python3 proxy_monitor.py --require-shared --browser /path/to/chromium`.
-When the database is unavailable, the runner pauses check dispatch.
+The first run creates the config from the example if it is missing. The launcher
+installs dependencies, verifies Supabase and starts the monitor. Press Ctrl+C
+to stop. Use `./run-monitor --check` for verification without appointment checks.
+Restart after editing the config. When the database is unavailable, the runner
+pauses check dispatch.
 
 Supabase stores booking preferences, proxy credentials and enabled settings.
 The monitor reads the list on startup and checks that a proxy is enabled before

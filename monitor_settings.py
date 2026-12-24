@@ -12,6 +12,30 @@ MIN_CHECK_INTERVAL_SECONDS = 30
 SESSION_PROXY_HOSTS = {'isp.decodo.com', 'es.decodo.com', 'geo.g-w.info', 'pr.oxylabs.io', 'proxy.soax.com'}
 
 
+MONITOR_CONFIG = Path(__file__).resolve().with_name('monitor.config.json')
+
+
+def read_monitor_config():
+    try:
+        settings = json.loads(MONITOR_CONFIG.read_text())
+    except FileNotFoundError:
+        return {}
+    except (json.JSONDecodeError, UnicodeError):
+        raise ValueError('Invalid JSON in monitor.config.json.') from None
+    if not isinstance(settings, dict) or set(settings) - {'province', 'interval', 'browser', 'runtime_dir', 'database_url'}:
+        raise ValueError('Check the settings in monitor.config.json against monitor.config.example.json.')
+    if settings.get('province', 'Barcelona') not in ('Barcelona', 'Madrid'):
+        raise ValueError('Set province to Barcelona or Madrid in monitor.config.json.')
+    interval = settings.get('interval', MIN_CHECK_INTERVAL_SECONDS)
+    if type(interval) is not int or interval < MIN_CHECK_INTERVAL_SECONDS:
+        raise ValueError(f'interval must be an integer of at least {MIN_CHECK_INTERVAL_SECONDS} seconds.')
+    for key in ('browser', 'runtime_dir', 'database_url'):
+        value = settings.get(key)
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise ValueError(f'{key} must be a nonempty string or null in monitor.config.json.')
+    return settings
+
+
 def browser_request_path(directory, tag):
     return Path(directory) / 'browser-requests' / (hashlib.sha256(tag.encode()).hexdigest() + '.json')
 

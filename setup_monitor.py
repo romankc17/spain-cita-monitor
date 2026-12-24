@@ -12,7 +12,6 @@ from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parent
 VENV = ROOT / '.venv'
-CONFIG = ROOT / '.spain-database-url'
 CERTIFICATE = 'supabase/prod-ca-2021.crt'
 
 
@@ -26,13 +25,15 @@ def install_dependencies():
                     '--quiet', '-r', str(ROOT / 'requirements.txt')], check=True)
 
 
-def connect():
-    from shared_database import SharedDatabase
+def connect(settings):
+    from shared_database import CONFIG, SharedDatabase
 
-    if not CONFIG.is_file():
-        raise SystemExit('Paste the connection URL into .spain-database-url in this folder.')
-    CONFIG.chmod(0o600)
-    url = CONFIG.read_text().strip()
+    url = settings.get('database_url')
+    if url is None:
+        if not CONFIG.is_file():
+            raise SystemExit('Set database_url in monitor.config.json or provide .spain-database-url.')
+        CONFIG.chmod(0o600)
+        url = CONFIG.read_text().strip()
 
     try:
         parsed = urlsplit(url)
@@ -43,7 +44,7 @@ def connect():
     except ValueError:
         valid = False
     if not valid:
-        raise SystemExit('Use the original .spain-database-url from the Spain Monitor Mac.')
+        raise SystemExit('Use the full restricted Spain Monitor database URL.')
     if not (ROOT / CERTIFICATE).is_file():
         raise SystemExit(f'Missing {CERTIFICATE}. Restore it from the setup archive.')
     database = SharedDatabase(url)
@@ -54,7 +55,7 @@ def connect():
     return database
 
 
-def configure_inputs(province, database):
+def configure_inputs(province, runtime, database):
     from cita_monitor import load_roster
     from monitor_settings import read_location
 
@@ -63,7 +64,6 @@ def configure_inputs(province, database):
         raise SystemExit('Put applicants.json in the project folder.')
     target.chmod(0o600)
     roster = load_roster(target)
-    runtime = ROOT / 'tmp' / f'proxy-monitor-{province.lower()}'
     location = read_location(runtime, province)
     # The existing browser bridge reads the Barcelona record for either location.
     if not any(entry.get('province_code') == 8 for entry in roster):
@@ -76,7 +76,7 @@ def configure_inputs(province, database):
         if parsed.scheme not in {'http', 'https'} or not parsed.hostname or not parsed.username:
             raise SystemExit('Supabase must contain authenticated HTTP(S) proxies.')
     print(f'Loaded {len(proxies)} proxies from Supabase for {location}.', flush=True)
-    return runtime
+    return proxies
 
 
 def install_browser():
@@ -85,7 +85,7 @@ def install_browser():
     machine = platform.machine().lower()
     arm = machine in {'arm64', 'aarch64'}
     if machine not in {'arm64', 'aarch64', 'x86_64', 'amd64'}:
-        raise SystemExit('Provide a Chromium executable with --browser.')
+        raise SystemExit('Set browser in monitor.config.json to a Chromium executable.')
     if sys.platform == 'darwin':
         target = 'mac-arm64' if arm else 'mac-x64'
         executable = 'Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'
@@ -99,7 +99,7 @@ def install_browser():
         return binary
     destination.mkdir(parents=True, exist_ok=True)
     if (destination / folder).exists():
-        raise SystemExit('Incomplete Chrome installation. Supply a working executable with --browser.')
+        raise SystemExit('Incomplete Chrome installation. Set browser in monitor.config.json.')
     print(f'Downloading Chrome for Testing 157 for {target}…', flush=True)
     catalog = 'https://googlechromelabs.github.io/chrome-for-testing/latest-versions-per-milestone-with-downloads.json'
     response = requests.get(catalog, timeout=30)
@@ -128,30 +128,46 @@ def install_browser():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--browser', type=Path, help='Use an existing Chrome for Testing or Chromium executable')
-    parser.add_argument('--province', choices=['Madrid', 'Barcelona'], default='Barcelona')
+    parser.add_argument('--province', choices=['Madrid', 'Barcelona'])
     parser.add_argument('--check', action='store_true', help='Set up and verify without starting the monitor')
     args = parser.parse_args()
     if sys.platform not in {'darwin', 'linux'} or sys.version_info < (3, 10):
         parser.error('Use Python 3.10 or later on macOS or Linux.')
-    browser = args.browser.expanduser().resolve() if args.browser else os.environ.get('ICP_BROWSER_BINARY')
+    from monitor_settings import MIN_CHECK_INTERVAL_SECONDS, MONITOR_CONFIG, read_monitor_config
+
     os.umask(0o077)
+    if not MONITOR_CONFIG.exists():
+        with MONITOR_CONFIG.open('x') as stream:
+            stream.write((ROOT / 'monitor.config.example.json').read_text())
+    MONITOR_CONFIG.chmod(0o600)
+    try:
+        settings = read_monitor_config()
+    except ValueError as error:
+        parser.error(str(error))
+    province = args.province or settings.get('province', 'Barcelona')
+    interval = settings.get('interval', MIN_CHECK_INTERVAL_SECONDS)
+    runtime = ROOT / Path(settings.get('runtime_dir') or f'tmp/proxy-monitor-{province.lower()}').expanduser()
+    browser = args.browser or settings.get('browser') or os.environ.get('ICP_BROWSER_BINARY')
     install_dependencies()
     os.chdir(ROOT)
-    from proxy_monitor import browser_binary
+    from proxy_monitor import browser_binary, run_monitor
 
-    database = connect()
-    runtime = configure_inputs(args.province, database)
-    binary = browser_binary(browser or install_browser())
+    database = connect(settings)
+    entries = configure_inputs(province, runtime, database)
+    try:
+        binary = browser_binary(browser or install_browser())
+    except ValueError as error:
+        parser.error(str(error))
     subprocess.run([binary, '--version'], check=True)
     if args.check:
+        print(f'Interval: {interval} seconds. Runtime directory: {runtime}')
         print('Setup verified. Run again without --check to start the monitor.')
         return
     if sys.platform == 'linux' and not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
         raise SystemExit('Start the monitor from a Linux desktop session.')
-    print('Starting the shared monitor. Press Ctrl+C to stop.', flush=True)
-    os.execv(sys.executable, [sys.executable, '-u', str(ROOT / 'proxy_monitor.py'),
-                              '--require-shared', '--province', args.province,
-                              '--runtime-dir', str(runtime), '--browser', str(binary)])
+    print(f'Starting {province} monitor with a {interval}-second interval. Press Ctrl+C to stop.', flush=True)
+    run_monitor(province=province, interval=interval, runtime_dir=runtime, binary=binary,
+                shared_database=database, entries=entries, require_shared=True)
 
 
 if __name__ == '__main__':
