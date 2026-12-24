@@ -1,0 +1,20 @@
+[
+  {
+    "id": 1,
+    "priority": 1,
+    "action": {"type": "block"},
+    "condition": {
+      "regexFilter": "^https://icp\\.administracionelectronica\\.gob\\.es/icpplus(tie[mb])?/resources/",
+      "resourceTypes": ["image", "font", "media"]
+    }
+  },
+  {
+    "id": 2,
+    "priority": 2,
+    "action": {"type": "allow"},
+    "condition": {
+      "regexFilter": "^https://icp\\.administracionelectronica\\.gob\\.es/icpplus(tie[mb])?/resources/[^?]*(captcha|challenge|verification|security)",
+      "resourceTypes": ["image", "font", "media"]
+    }
+  }
+]

@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>ICP monitor</title>
+<link rel="stylesheet" href="popup.css">
+<main>
+  <h1>ICP monitor</h1>
+  <p id="version" class="note"></p>
+  <p>Check <span id="province">Barcelona</span> fingerprint appointments without Cl@ve using the saved applicant. Nothing is booked.</p>
+  <label for="interval">Check every</label>
+  <select id="interval"><option value="60">60 seconds</option><option value="120">2 minutes</option><option value="300">5 minutes</option></select>
+  <div class="actions"><button id="start">Start on this tab</button><button id="stop">Stop</button></div>
+  <p id="status" role="status">Loading…</p>
+  <p id="last"></p>
+  <button id="test">Test desktop + email alert</button>
+  <p id="connection" class="note">Keep Chrome, the Spain VPN and email bridge running. A block or expired session pauses monitoring and alerts you.</p>
+</main><script src="popup.js"></script></html>

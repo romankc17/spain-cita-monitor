@@ -5,6 +5,7 @@ One script, two modes:
   (default)            check every session once, in parallel, over HTTP
   --capture            open Chrome and check in that browser session
   --interval N         keep checking in parallel Chrome windows on a uniform grid
+  --headless           run an owned browser without a visible window
   --every N            like --interval, but target N seconds between requests
                        across all sessions (interval = N x session count)
 
@@ -37,16 +38,25 @@ import requests
 from bs4 import BeautifulSoup
 from selenium import webdriver
 from selenium.common.exceptions import TimeoutException, WebDriverException
-from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support.ui import Select, WebDriverWait
+from proxy_relay import AuthenticatedProxyRelay
+from proxy_ownership import ProxyOwnership
+from monitor_settings import SESSION_PROXY_HOSTS
 
 
 DEFAULT_URL = "https://icp.administracionelectronica.gob.es/icpplustieb/citar?p={code}&locale=es"
 MADRID_URL = "https://icp.administracionelectronica.gob.es/icpplustiem/citar?p={code}&locale=es"
 PROVINCES = {8: "Barcelona", 28: "Madrid"}
-MIN_CHECK_GAP = 300
+MIN_CHECK_GAP = 60
+BLOCK_COOLDOWN = 300
 NO_SLOTS = ("EN ESTE MOMENTO NO HAY CITAS DISPONIBLES", "NO HAY CITAS DISPONIBLES")
 CLAVE_ONLY = "DISPONIBLES PARA LA RESERVA SIN CL@VE"
-BLOCKED = ("INTRUSION PREVENTION VIOLATION", "INTRUSION PREVENTION TRIGGERED")
+BLOCKED = (
+    "INTRUSION PREVENTION VIOLATION",
+    "INTRUSION PREVENTION TRIGGERED",
+    "REQUEST REJECTED",
+    "REQUESTED URL WAS REJECTED",
+)
 CHALLENGE_TEXT = ("PLEASE ENABLE JAVASCRIPT", "YOUR SUPPORT ID IS")
 BOOKING_IDS = ("txtFecha", "txtHora", "btnSiguiente")
 BOOKING_TEXT = ("SELECCIONE LA CITA", "SELECCIONE LA FECHA")
@@ -141,8 +151,11 @@ def challenge_present(page):
     )
 
 
+SUPPORT_ID_PATTERN = r"(?=[0-9A-Z-]*[0-9])[0-9A-Z-]{1,64}(?![0-9A-Z-])"
+
+
 def support_id(page):
-    match = re.search(r"SUPPORT ID IS[:\s<]*([0-9A-Z-]+)", normalized(page))
+    match = re.search(rf"SUPPORT ID IS[:\s<]*({SUPPORT_ID_PATTERN})", normalized(page))
     return match.group(1) if match else None
 
 
@@ -296,6 +309,31 @@ def option_matching(select, wanted):
 
 
 def submit_form(driver, page, form, updates=None, action=None, button=None):
+    if not isinstance(driver, RequestsDriver):
+        if not button:
+            raise RuntimeError("Chrome must submit through the page's own button")
+        for consent in driver.find_elements("css selector", "#cookie_action_close_header"):
+            if consent.is_displayed():
+                consent.click()
+        for name, value in (updates or {}).items():
+            fields = form.find_all(attrs={"name": name})
+            field = next((field for field in fields if field.get("value") == str(value)),
+                         fields[0] if fields else None)
+            if field is None:
+                raise RuntimeError(f"Form field {name!r} was not present")
+            element = driver.find_element("id", field["id"]) if field.get("id") else \
+                driver.find_element("name", name)
+            if field.name == "select":
+                Select(element).select_by_value(str(value))
+                WebDriverWait(driver, 30).until(
+                    lambda current: current.execute_script(
+                        "return !window.jQuery || window.jQuery.active === 0"))
+            elif field.get("type", "").lower() == "radio":
+                if not element.is_selected():
+                    element.click()
+            else:
+                element.clear()
+                element.send_keys(str(value))
     data = form_values(form)
     data.update(updates or {})
     target = urljoin(page["url"], action or form.get("action", ""))
@@ -304,6 +342,9 @@ def submit_form(driver, page, form, updates=None, action=None, button=None):
 
 def classify_document(page):
     soup = page["soup"]
+    # The selection page has a general no-appointments notice unrelated to this check.
+    if soup.select_one('#sede') and soup.select_one('[id="tramiteGrupo[0]"]'):
+        return None
     title = soup.title.get_text(" ", strip=True) if soup.title else ""
     booking = any(soup.select_one(f"#{element_id}") for element_id in BOOKING_IDS)
     confirm = any(
@@ -398,9 +439,16 @@ def _check_flow(driver, args, applicant, office_name, reuse_entry=False, force_r
     if not current_office or current_office.get("value", "") != office_value:
         form = office.find_parent("form")
         human_pause(driver)
-        page = submit_form(
-            driver, page, form, {office["name"]: office_value}, action="selectSede"
-        )
+        if isinstance(driver, RequestsDriver):
+            page = submit_form(
+                driver, page, form, {office["name"]: office_value}, action="selectSede")
+        else:
+            Select(driver.find_element("id", "sede")).select_by_value(office_value)
+            WebDriverWait(driver, 30).until(
+                lambda current: current.execute_script(
+                    "return !window.jQuery || window.jQuery.active === 0"))
+            page = current_page(driver, "POST", urljoin(page["url"], "selectSede"),
+                                expected='[id="tramiteGrupo[0]"]')
         soup = page["soup"]
 
     procedure = soup.select_one('[id="tramiteGrupo[0]"]')
@@ -411,7 +459,11 @@ def _check_flow(driver, args, applicant, office_name, reuse_entry=False, force_r
     )
     form = procedure.find_parent("form")
     human_pause(driver)
-    page = submit_form(driver, page, form, {procedure["name"]: procedure_value})
+    page = submit_form(driver, page, form, {procedure["name"]: procedure_value},
+                       button="#btnAceptar")
+
+    if page["soup"].select_one('#sede') and page["soup"].select_one('[id="tramiteGrupo[0]"]'):
+        raise RuntimeError("ICP+ returned to office/procedure selection; availability was not checked")
 
     enter = page["soup"].select_one("#btnEntrar")
     if not enter:
@@ -419,13 +471,12 @@ def _check_flow(driver, args, applicant, office_name, reuse_entry=False, force_r
         if state in {"no_slots", "clave_only"}:
             return state, procedure_label
         if state == "error":
-            # Transient app hiccup before any personal data was submitted;
-            # restart the flow instead of failing the check.
-            raise IndexRedirect(page["url"])
+            # Let the scheduler back off instead of immediately repeating a server error.
+            raise RuntimeError("ICP+ returned a system error before the applicant form; retry later")
 
     form = parent_form(page["soup"], "#btnEntrar", "Information page")
     human_pause(driver)
-    page = submit_form(driver, page, form)
+    page = submit_form(driver, page, form, button="#btnEntrar")
     soup = page["soup"]
     if not soup.select_one("#txtIdCitado"):
         flow_error(page["url"], "Identity form was not present in the ICP+ response")
@@ -448,7 +499,7 @@ def _check_flow(driver, args, applicant, office_name, reuse_entry=False, force_r
         updates[birth_year["name"]] = str(applicant["birth_year"])
 
     human_pause(driver)
-    page = submit_form(driver, page, form, updates)
+    page = submit_form(driver, page, form, updates, button="#btnEnviar")
     for _ in range(2):
         state = classify_document(page)
         if state in {"available", "no_slots", "clave_only"}:
@@ -475,7 +526,8 @@ def load_roster(path):
     return data
 
 
-def send_slot_email(message, config_path=Path("smtp.json")):
+def send_slot_email(message, config_path=Path("smtp.json"), *,
+                    subject="Possible Spain TIE appointment available"):
     if not config_path.exists():
         log("email", "Email alerts disabled: smtp.json is missing.", C.YELLOW)
         return False
@@ -487,12 +539,15 @@ def send_slot_email(message, config_path=Path("smtp.json")):
         ):
             raise ValueError("Missing SMTP settings")
         mail = EmailMessage()
-        mail["Subject"] = "Possible Spain TIE appointment available"
+        mail["Subject"] = subject
         mail["From"] = config["username"]
         mail["To"] = config["recipient"]
         mail.set_content(message)
+        context = ssl.create_default_context()
+        # Some Python installs ship without a populated default CA store.
+        context.load_verify_locations(cafile=certifi.where())
         with smtplib.SMTP(config["host"], int(config["port"]), timeout=30) as server:
-            server.starttls(context=ssl.create_default_context())
+            server.starttls(context=context)
             server.login(config["username"], config["password"])
             server.send_message(mail)
         log("email", f"Slot alert sent to {config['recipient']}", C.GREEN)
@@ -569,6 +624,31 @@ def load_proxies(path):
     return proxies
 
 
+# Once a shared endpoint loses its original session, no survivor may inherit
+# the bare endpoint's history, queue, or disabled state.
+SESSION_TAG_PREFIX = '# session-ids: '
+
+
+def proxy_tags(proxies, path=None):
+    session_only = set()
+    if path is not None and Path(path).exists():
+        session_only = {line.removeprefix(SESSION_TAG_PREFIX).strip()
+                        for line in Path(path).read_text(encoding='utf-8').splitlines()
+                        if line.startswith(SESSION_TAG_PREFIX)}
+    parsed = [urlparse(proxy) for proxy in proxies]
+    endpoints = [f'{item.hostname}:{item.port or (443 if item.scheme == "https" else 80)}' for item in parsed]
+    seen = set()
+    tags = []
+    for proxy, item, endpoint in zip(proxies, parsed, endpoints):
+        if item.hostname in SESSION_PROXY_HOSTS and (endpoint in session_only or endpoint in seen):
+            digest = hashlib.sha256((item.username or proxy).encode()).hexdigest()[:10]
+            tags.append(f'{endpoint}#{digest}')
+        else:
+            tags.append(endpoint)
+        seen.add(endpoint)
+    return tags
+
+
 def chrome_proxy(proxy):
     # Chrome rejects credentials inside --proxy-server; it asks in the window instead.
     parsed = urlparse(proxy)
@@ -593,9 +673,9 @@ def lock_owner_alive(lock):
     return True
 
 
-def launch_chrome(proxy, profile_dir, url):
+def launch_chrome(proxy, profile_dir, url, headless=False):
     binary = chrome_binary()
-    if sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+    if not headless and sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         raise RuntimeError("Chrome needs a Linux desktop session (DISPLAY or WAYLAND_DISPLAY); "
                            "use a desktop or remote desktop to complete site challenges.")
     # Port 0 lets Chrome pick a free debugging port itself; the chosen port is
@@ -616,6 +696,8 @@ def launch_chrome(proxy, profile_dir, url):
         "--no-first-run",
         "--no-default-browser-check",
     ]
+    if headless:
+        command.extend(["--headless", "--window-size=1365,900"])
     if proxy:
         command.append(f"--proxy-server={chrome_proxy(proxy)}")
     command.append(url)
@@ -687,12 +769,12 @@ def save_snapshot(path, user_agent, cookies):
     return data
 
 
-def capture_snapshot(path, browser, entry, stop=None):
+def capture_snapshot(path, browser, entry, stop=None, timeout=300):
     select_icp_tab(browser)
     if browser.current_url != entry:
-        navigate_page(browser, entry, expected="#sede", timeout=300, stop=stop)
+        navigate_page(browser, entry, expected="#sede", timeout=timeout, stop=stop)
     else:
-        current_page(browser, "GET", entry, expected="#sede", timeout=300, stop=stop)
+        current_page(browser, "GET", entry, expected="#sede", timeout=timeout, stop=stop)
     return save_snapshot(
         path,
         browser.execute_script("return navigator.userAgent"),
@@ -772,11 +854,13 @@ class RequestsDriver:
 class ProxySession:
     """One proxy's cookies, checks, and recapture flow."""
 
-    def __init__(self, proxy, path, profile=None):
+    def __init__(self, proxy, path, profile=None, headless=False):
         self.proxy = proxy
         self.path = path
+        self.headless = headless
+        base_profile = Path(".chrome-profile-headless" if headless else ".chrome-profile")
         self.profile = profile or (
-            session_path(Path(".chrome-profile"), proxy) if proxy else Path(".chrome-profile")
+            session_path(base_profile, proxy) if proxy else base_profile
         )
         if proxy:
             parsed = urlparse(proxy)
@@ -788,6 +872,9 @@ class ProxySession:
         self.browser = None
         self.process = None
         self.fresh_capture = False
+        self.available = False
+        self.relay = None
+        self.ownership = ProxyOwnership(proxy, self.profile) if proxy else None
 
     def load(self):
         snapshot = load_snapshot(self.path)
@@ -824,7 +911,8 @@ class ProxySession:
                     driver.needs_reset = False  # flow completed; session pins a healthy node
                     self.save()
                 except AccessBlocked as error:
-                    driver.needs_reset = True
+                    # Keep verification cookies while the scheduler cools down.
+                    driver.needs_reset = False
                     detail = str(error).splitlines()[0]
                     if self.proxy:
                         detail = detail.replace(self.proxy, self.tag)
@@ -838,15 +926,17 @@ class ProxySession:
                     log(self.tag, f"error: {detail}", C.RED)
                     return None
                 if state == "available":
+                    self.available = True
                     log(self.tag, f"\aSLOTS AVAILABLE — {label} at {office_name} — {procedure}",
                         C.BOLD + C.GREEN)
+                    notify(f"Possible appointment via {self.tag}. Check ICP+ now.")
                     send_slot_email(
                         f"Possible appointment available in {location} at {office_name}.\n"
                         f"Procedure: {procedure}\nCheck ICP+ now: {entry_url(applicant, runtime)}\n"
                         "No appointment has been booked.")
                     return "available"
                 color = C.DIM + C.GREEN if state == "no_slots" else C.YELLOW
-                log(self.tag, f"{state} · {label}", color)
+                log(self.tag, f"{state} · {label} · {urlparse(driver.current_url).path}", color)
         return "ok"
 
     def recapture(self, entry, stop=None, attach=None):
@@ -857,13 +947,23 @@ class ProxySession:
             return False
         try:
             if attach is None:
-                self.process = launch_chrome(self.proxy, self.profile, entry)
+                if self.ownership:
+                    self.ownership.acquire()
+                browser_proxy = self.proxy
+                if self.headless and self.proxy and urlparse(self.proxy).username is not None:
+                    self.relay = AuthenticatedProxyRelay(self.proxy)
+                    browser_proxy = self.relay.url
+                self.process = launch_chrome(browser_proxy, self.profile, entry, headless=self.headless)
                 attach = launched_debug_port(self.profile, process=self.process)
             self.browser = attach_chrome(attach)
-            log(self.tag, "capturing — solve any proxy login or challenge in the window", C.CYAN)
-            notify(f"Session {self.tag}: complete any authentication or challenge in Chrome.")
-            snapshot = capture_snapshot(self.path, self.browser, entry, stop=stop)
-        except (RuntimeError, WebDriverException, OSError) as error:
+            if self.headless:
+                log(self.tag, "capturing in background — interactive challenges cannot be completed here", C.CYAN)
+            else:
+                log(self.tag, "capturing — solve any proxy login or challenge in the window", C.CYAN)
+                notify(f"Session {self.tag}: complete any authentication or challenge in Chrome.")
+            snapshot = capture_snapshot(self.path, self.browser, entry, stop=stop,
+                                        timeout=60 if self.headless else 300)
+        except (RuntimeError, WebDriverException, OSError, ValueError, subprocess.SubprocessError) as error:
             if not (stop and stop.is_set()):
                 log(self.tag, f"capture failed: {str(error).splitlines()[0]}", C.RED)
             self.close_browser()
@@ -888,13 +988,22 @@ class ProxySession:
             self.browser.service.stop()
             self.browser = None
         if self.process:
-            self.process.terminate()
-            try:
-                self.process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait()
+            # Keep a possible-slot page open so the human can continue immediately.
+            if self.available and not self.headless and self.process.poll() is None:
+                return
+            if self.process.poll() is None:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait()
             self.process = None
+        if self.relay:
+            self.relay.close()
+            self.relay = None
+        if self.ownership:
+            self.ownership.release()
 
     def close(self):
         self.close_browser()
@@ -1010,7 +1119,6 @@ class Scheduler:
                 return
             now = time.monotonic()
             if result == "available":
-                notify(f"Possible appointment via {session.tag}. Check ICP+ now.")
                 self.stop.set()
                 return
             if result in ("blocked", None):
@@ -1019,7 +1127,7 @@ class Scheduler:
                     # F5 rejections are often transient: let the score cool down
                     # and retry in the same window before relaunching Chrome.
                     cooloffs += 1
-                    delay = max(self.interval, MIN_CHECK_GAP, 90 * cooloffs)
+                    delay = max(self.interval, BLOCK_COOLDOWN, 90 * cooloffs)
                     log(session.tag, f"cooldown {delay:.0f}s, retry in same window", C.DIM)
                     next_tick = now + delay
                     continue
@@ -1052,20 +1160,22 @@ def self_test():
 
     with tempfile.TemporaryDirectory() as tmp, \
             patch.object(smtplib, "SMTP") as smtp, \
+            patch.object(ssl, "create_default_context", return_value=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)), \
             patch(f"{__name__}.log"):
         config_path = Path(tmp) / "smtp.json"
         config_path.write_text(json.dumps({
             "host": "smtp.example.com", "port": 587, "username": "sender@example.com",
-            "password": "test-secret", "recipient": "romanchhetri02@gmail.com",
+            "password": "test-secret", "recipient": "recipient@example.com",
         }))
         assert send_slot_email("Possible slot; nothing booked.", config_path)
         smtp.assert_called_once_with("smtp.example.com", 587, timeout=30)
         server = smtp.return_value.__enter__.return_value
         context = server.starttls.call_args.kwargs["context"]
         assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
+        assert context.get_ca_certs()
         server.login.assert_called_once_with("sender@example.com", "test-secret")
         mail = server.send_message.call_args.args[0]
-        assert mail["To"] == "romanchhetri02@gmail.com"
+        assert mail["To"] == "recipient@example.com"
         assert "Possible slot; nothing booked." in mail.get_content()
         assert "test-secret" not in mail.as_string()
         server.send_message.side_effect = smtplib.SMTPException("delivery failed")
@@ -1120,9 +1230,14 @@ def self_test():
         else:
             raise AssertionError("Linux without a display attempted a GUI launch")
         assert launch.call_count == 1
+        launch_chrome(None, profile, "https://example.com", headless=True)
+        assert "--headless" in launch.call_args.args[0]
+        assert "--window-size=1365,900" in launch.call_args.args[0]
+        assert launch.call_count == 2
         os.environ["WAYLAND_DISPLAY"] = "wayland-0"
         launch_chrome(None, profile, "https://example.com")
-        assert launch.call_count == 2
+        assert launch.call_count == 3
+        assert "--headless" not in launch.call_args.args[0]
 
     for platform, notifier in (("darwin", "osascript"), ("linux", "notify-send")):
         with patch.object(sys, "platform", platform), \
@@ -1153,6 +1268,17 @@ def self_test():
     assert support_id("Please enable JavaScript. Your support ID is: 12345-678") == "12345-678"
     assert support_id("Request Rejected. Your support ID is: <12147379161566229030>") \
         == "12147379161566229030"
+    rejected = Mock(
+        page_source="The requested URL was rejected. Your support ID is: <6677429521898476351>",
+        current_url=DEFAULT_URL.format(code=8),
+    )
+    rejected.execute_script.return_value = "complete"
+    try:
+        current_page(rejected, "GET", rejected.current_url, timeout=0)
+    except AccessBlocked as error:
+        assert "6677429521898476351" in str(error)
+    else:
+        raise AssertionError("The live ICP+ rejection wording was not detected")
     assert support_id("a normal page without a challenge") is None
     assert classify_page("ICP+", "En este momento no hay citas disponibles", False) == "no_slots"
     assert classify_page(
@@ -1195,18 +1321,21 @@ def self_test():
         def __init__(self):
             self.current_url = "https://icp.administracionelectronica.gob.es/"
             self.deleted = []
+            self.clicked = []
+            self.filled = {}
             self.page_source = ""
             self.responses = iter([
                 '<form action="acInfo"><select id="sede" name="sede"><option value="99" '
                 'selected>Cualquier oficina</option></select><select id="tramiteGrupo[0]" '
                 'name="tramiteGrupo[0]"><option value="4010">Policía-Toma de huellas'
-                '</option></select></form>',
+                '</option></select><input id="btnAceptar" type="button"></form>',
                 '<form action="acEntrada"><input id="btnEntrar" type="button"></form>'
                 '<p>En este momento no hay citas disponibles en esta sede</p>',
                 '<form action="acValidarEntrada"><input id="rdbTipoDocNie" type="radio" '
                 'name="tipoDoc" value="NIE"><input id="txtIdCitado" name="txtIdCitado">'
                 '<input id="txtDesCitado" name="txtDesCitado"><select id="txtPaisNac" '
-                'name="txtPaisNac"><option value="145">NEPAL</option></select></form>',
+                'name="txtPaisNac"><option value="145">NEPAL</option></select>'
+                '<input id="btnEnviar" type="button"></form>',
                 "<html><body>En este momento no hay citas disponibles</body></html>",
             ])
 
@@ -1217,22 +1346,126 @@ def self_test():
         def execute_script(self, script, *args):
             if script == "return document.readyState":
                 return "complete"
-            self.current_url = args[0]
-            self.page_source = next(self.responses)
+            if script == "return !window.jQuery || window.jQuery.active === 0":
+                return True
+            raise AssertionError("Chrome must use native fields and the original form handler")
 
         def delete_cookie(self, name):
             self.deleted.append(name)
 
         def find_element(self, by, selector):
-            assert (by, selector) == ("css selector", "#btnEnviar")
-            return Mock(click=lambda: self.execute_script(
-                POST_SCRIPT, "https://icp.administracionelectronica.gob.es/native-action", {}))
+            soup = BeautifulSoup(self.page_source, "html.parser")
+            field = soup.select_one(selector) if by == "css selector" else \
+                soup.find(attrs={by: selector})
+            assert field is not None, (by, selector)
+            return FakeField(self, field)
+
+        def find_elements(self, by, selector):
+            assert by == "css selector"
+            soup = BeautifulSoup(self.page_source, "html.parser")
+            return [FakeField(self, field) for field in soup.select(selector)]
+
+    class FakeField:
+        def __init__(self, driver, field):
+            self.driver = driver
+            self.field = field
+            self.tag_name = field.name
+
+        def get_dom_attribute(self, name):
+            return self.field.get(name)
+
+        def get_attribute(self, name):
+            return self.field.get(name)
+
+        def find_elements(self, by, selector):
+            assert by == "css selector"
+            return [FakeField(self.driver, field) for field in self.field.select(selector)]
+
+        def is_enabled(self):
+            return not self.field.has_attr("disabled")
+
+        def is_displayed(self):
+            return "display: none" not in self.field.get("style", "")
+
+        def is_selected(self):
+            return self.field.has_attr("selected") or self.field.has_attr("checked")
+
+        def clear(self):
+            self.driver.filled[self.field["name"]] = ""
+
+        def send_keys(self, value):
+            self.driver.filled[self.field["name"]] += value
+
+        def click(self):
+            if self.field.get("id") == "cookie_action_close_header":
+                soup = BeautifulSoup(self.driver.page_source, "html.parser")
+                soup.select_one("#cookie-law-info-bar").decompose()
+                self.driver.page_source = str(soup)
+                return
+            if self.field.name == "option":
+                self.field["selected"] = "selected"
+                self.driver.filled[self.field.parent["name"]] = self.field["value"]
+            elif self.field.get("type") == "radio":
+                self.field["checked"] = "checked"
+                self.driver.filled[self.field["name"]] = self.field["value"]
+            else:
+                assert "cookie_action_close_header" not in self.driver.page_source, \
+                    "The cookie banner would intercept this button click"
+                self.driver.clicked.append(self.field["id"])
+                form = self.field.find_parent("form")
+                target = ("https://icp.administracionelectronica.gob.es/native-action"
+                          if self.field.get("value") == "Solicitar Cita" else form["action"])
+                self.driver.current_url = urljoin(self.driver.current_url, target)
+                self.driver.page_source = next(self.driver.responses)
 
     applicant = {"nie": "X0000000T", "name": "TEST", "nationality": "NEPAL"}
     fake = FakeChrome()
     assert check(fake, args, applicant, "Cualquier oficina")[0] == "no_slots"
+    assert fake.clicked == ["btnAceptar", "btnEntrar", "btnEnviar"]
+    assert fake.filled == {"tramiteGrupo[0]": "4010", "txtIdCitado": "X0000000T",
+                           "txtDesCitado": "TEST", "tipoDoc": "NIE", "txtPaisNac": "145"}
     # A steady check drops only the finished JSESSIONID and keeps F5 cookies.
     assert fake.deleted == ["JSESSIONID"]
+
+    selection_notice = list(FakeChrome().responses)[0] + (
+        "<p>En este momento no hay citas disponibles en esta sede.</p>"
+    )
+    notice_soup = BeautifulSoup(selection_notice, "html.parser")
+    assert classify_document({"soup": notice_soup, "text": notice_soup.get_text()}) is None
+    calendar = BeautifulSoup('<select id="sede"></select><select id="txtFecha"></select>',
+                             "html.parser")
+    assert classify_document({"soup": calendar, "text": ""}) == "available"
+    returned_to_selection = FakeChrome()
+    returned_to_selection.responses = iter([
+        list(FakeChrome().responses)[0], selection_notice,
+    ])
+    try:
+        check(returned_to_selection, args, applicant, "Cualquier oficina")
+    except RuntimeError as error:
+        assert "availability was not checked" in str(error)
+    else:
+        raise AssertionError("The selection-page notice became an availability result")
+
+    system_error = FakeChrome()
+    system_error.responses = iter([
+        list(FakeChrome().responses)[0],
+        "<h3>Error</h3><p>Se ha producido un error en el sistema, por favor inténtelo de nuevo.</p>",
+    ])
+    try:
+        check(system_error, args, applicant, "Cualquier oficina")
+    except RuntimeError as error:
+        assert "system error before the applicant form" in str(error)
+    else:
+        raise AssertionError("A system error became an availability result")
+    assert system_error.clicked == ["btnAceptar"]
+
+    covered = FakeChrome()
+    covered.responses = iter([
+        page + ('<div id="cookie-law-info-bar"><a id="cookie_action_close_header">'
+                'Acepto</a></div>' if index == 2 else '')
+        for index, page in enumerate(covered.responses)
+    ])
+    assert check(covered, args, applicant, "Cualquier oficina")[0] == "no_slots"
 
     class BounceChrome(FakeChrome):
         def __init__(self):
@@ -1243,13 +1476,14 @@ def self_test():
                 '<form action="acInfo"><select id="sede" name="sede"><option value="99" '
                 'selected>Cualquier oficina</option></select><select id="tramiteGrupo[0]" '
                 'name="tramiteGrupo[0]"><option value="4010">Policía-Toma de huellas'
-                '</option></select></form>',
+                '</option></select><input id="btnAceptar" type="button"></form>',
                 '<form action="acEntrada"><input id="btnEntrar" type="button"></form>'
                 '<p>En este momento no hay citas disponibles en esta sede</p>',
                 '<form action="acValidarEntrada"><input id="rdbTipoDocNie" type="radio" '
                 'name="tipoDoc" value="NIE"><input id="txtIdCitado" name="txtIdCitado">'
                 '<input id="txtDesCitado" name="txtDesCitado"><select id="txtPaisNac" '
-                'name="txtPaisNac"><option value="145">NEPAL</option></select></form>',
+                'name="txtPaisNac"><option value="145">NEPAL</option></select>'
+                '<input id="btnEnviar" type="button"></form>',
                 "<html><body>En este momento no hay citas disponibles</body></html>",
             ])
 
@@ -1282,7 +1516,7 @@ def self_test():
         '<form action="acInfo"><select id="sede" name="sede"><option value="99" '
         'selected>Cualquier oficina</option></select><select id="tramiteGrupo[0]" '
         'name="tramiteGrupo[0]"><option value="4010">Policía-Toma de huellas'
-        '</option></select></form>'
+        '</option></select><input id="btnAceptar" type="button"></form>'
     )
     # No entry GET happens on reuse, so the mock serves only the POST responses.
     reuse.responses = iter([
@@ -1291,7 +1525,8 @@ def self_test():
         '<form action="acValidarEntrada"><input id="rdbTipoDocNie" type="radio" '
         'name="tipoDoc" value="NIE"><input id="txtIdCitado" name="txtIdCitado">'
         '<input id="txtDesCitado" name="txtDesCitado"><select id="txtPaisNac" '
-        'name="txtPaisNac"><option value="145">NEPAL</option></select></form>',
+        'name="txtPaisNac"><option value="145">NEPAL</option></select>'
+        '<input id="btnEnviar" type="button"></form>',
         "<html><body>En este momento no hay citas disponibles</body></html>",
     ])
     assert check(reuse, args, applicant, "Cualquier oficina")[0] == "no_slots"
@@ -1330,6 +1565,7 @@ def self_test():
     session = ProxySession(proxies[1], paths[1])
     assert session.tag == "198.51.100.11:3128"
     assert ProxySession(None, base).tag == "direct"
+    assert ProxySession(None, base, headless=True).profile == Path(".chrome-profile-headless")
     assert session.profile == session_path(Path(".chrome-profile"), proxies[1])
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -1363,13 +1599,14 @@ def self_test():
                 '<form action="acInfo"><select id="sede" name="sede"><option value="99" '
                 'selected>Cualquier oficina</option></select><select id="tramiteGrupo[0]" '
                 'name="tramiteGrupo[0]"><option value="4010">Policía-Toma de huellas'
-                '</option></select></form>',
+                '</option></select><input id="btnAceptar" type="button"></form>',
                 '<form action="acEntrada"><input id="btnEntrar" type="button"></form>'
                 '<p>En este momento no hay citas disponibles en esta sede</p>',
                 '<form action="acValidarEntrada"><input id="rdbTipoDocNie" type="radio" '
                 'name="tipoDoc" value="NIE"><input id="txtIdCitado" name="txtIdCitado">'
                 '<input id="txtDesCitado" name="txtDesCitado"><select id="txtPaisNac" '
-                'name="txtPaisNac"><option value="145">NEPAL</option></select></form>',
+                'name="txtPaisNac"><option value="145">NEPAL</option></select>'
+                '<input id="btnEnviar" type="button"></form>',
                 "<html><body>En este momento no hay citas disponibles</body></html>",
             ])
 
@@ -1434,17 +1671,26 @@ def self_test():
         assert stubbed(Path(tmp) / "changed.json", RuntimeError("form changed")) \
             .check_all(None, [applicant], args) is None
 
-        # Both one-shot and continuous checks share this slot-only email trigger.
+        # The desktop alert must happen before SMTP can delay or fail.
         with patch(f"{__name__}.check") as checked, \
+                patch(f"{__name__}.notify") as notified, \
                 patch(f"{__name__}.send_slot_email", return_value=False) as emailed:
             checked.return_value = ("no_slots", "Toma de huellas")
             session = stubbed(Path(tmp) / "email.json", None)
             assert session.check_all(None, [applicant], args) == "ok"
             emailed.assert_not_called()
+            notified.assert_not_called()
             checked.return_value = ("available", "Toma de huellas")
+            emailed.side_effect = lambda *_args: notified.assert_called_once()
             assert session.check_all(None, [applicant], args) == "available"
             emailed.assert_called_once()
             assert entry_url(applicant, args) in emailed.call_args.args[0]
+            process = session.process = Mock()
+            process.poll.return_value = None
+            browser = session.browser = Mock()
+            session.close_browser()
+            browser.service.stop.assert_called_once()
+            process.terminate.assert_not_called()
 
         # A verified Chrome session must remain the transport for later checks.
         browser_session = ProxySession(proxies[0], Path(tmp) / "browser.json")
@@ -1452,6 +1698,21 @@ def self_test():
         browser_session.browser.get_cookies = lambda: []
         browser_session.user_agent = "browser-ua"
         assert browser_session.check_all(None, [applicant], args) == "ok"
+
+        # A cooldown retry must retain verification cookies from the blocked browser.
+        retry = ProxySession(None, Path(tmp) / "cooldown.json")
+        retry.browser = FakeChrome()
+        pages = list(retry.browser.responses)
+        retry.browser.responses = iter([
+            pages[0], "<title>Request Rejected</title><p>Your support ID is: 123</p>",
+            *pages,
+        ])
+        retry.browser.get_cookies = lambda: []
+        retry.browser.delete_all_cookies = Mock()
+        assert retry.check_all(None, [applicant], args) == "blocked"
+        assert retry.check_all(None, [applicant], args) == "ok"
+        retry.browser.delete_all_cookies.assert_not_called()
+        assert retry.browser.deleted == ["JSESSIONID", "JSESSIONID"]
 
         # A rejection on one session must not veto another on the same backend.
         for index, rejected in enumerate((True, False, False)):
@@ -1481,6 +1742,7 @@ def self_test():
         recovered_session = ProxySession(proxies[0], Path(tmp) / "recovered.json")
         browser = Mock()
         process = Mock()
+        process.poll.return_value = None
         with patch(f"{__name__}.launch_chrome", return_value=process), \
                 patch(f"{__name__}.launched_debug_port", return_value=1234), \
                 patch(f"{__name__}.attach_chrome", return_value=browser), \
@@ -1491,6 +1753,26 @@ def self_test():
         assert recovered_session.browser is browser and not process.terminate.called
         recovered_session.close()
         assert browser.service.stop.called and process.terminate.called
+
+        background = ProxySession(proxies[1], Path(tmp) / "background.json", headless=True)
+        relay = Mock(url="http://127.0.0.1:45678")
+        process.reset_mock()
+        with patch(f"{__name__}.AuthenticatedProxyRelay", return_value=relay) as authentication, \
+                patch(f"{__name__}.launch_chrome", return_value=process) as launch, \
+                patch(f"{__name__}.launched_debug_port", return_value=1234), \
+                patch(f"{__name__}.attach_chrome", return_value=browser), \
+                patch(f"{__name__}.notify") as notification, \
+                patch(f"{__name__}.time.sleep"), \
+                patch(f"{__name__}.capture_snapshot", return_value={"user_agent": "ua", "cookies": []}):
+            assert background.recapture(DEFAULT_URL.format(code=8))
+            authentication.assert_called_once_with(proxies[1])
+            assert launch.call_args.args[0] == relay.url
+            assert launch.call_args.kwargs["headless"] is True
+            notification.assert_not_called()
+        background.available = True
+        background.close()
+        process.terminate.assert_called_once()
+        relay.close.assert_called_once()
 
     # HTTP responses are final: never wait for JavaScript or a DOM change.
     http_session = Mock()
@@ -1640,6 +1922,9 @@ def self_test():
     steady = Mock(tag="steady", browser=object())
     assert run_loop(steady, ["ok", "ok"]) == [300, 300]
     assert steady.check_all.call_count == 2
+    assert run_loop(Mock(tag="fast", browser=object()), ["ok", "ok"], interval=60) == [60, 60]
+    assert run_loop(Mock(tag="fast-blocked", browser=object()), ["blocked", "blocked"],
+                    interval=60, end=1600) == [300, 300]
 
     blocked = Mock(tag="blocked", browser=object())
     blocked.close_browser.side_effect = lambda: setattr(blocked, "browser", None)
@@ -1730,6 +2015,19 @@ def self_test():
             assert scheduled.call_args.args[1] == 300
             scheduled.return_value.run.assert_called_once()
 
+    for interval in (60, 300):
+        with patch.object(sys, "argv", ["cita_monitor.py", "--direct", "--interval", str(interval)]), \
+                patch.object(Path, "exists", return_value=True), \
+                patch.object(Path, "is_file", return_value=True), \
+                patch(f"{__name__}.load_roster", return_value=[applicant]), \
+                patch(f"{__name__}.load_proxies", side_effect=AssertionError("Must ignore proxies.txt")), \
+                patch(f"{__name__}.Scheduler") as scheduled:
+            main()
+            assert len(scheduled.call_args.args[0]) == 1
+            assert scheduled.call_args.args[0][0].proxy is None
+            assert scheduled.call_args.args[1] == interval
+            scheduled.return_value.run.assert_called_once()
+
     with build_session({"user_agent": "ua", "cookies": []}, proxies[0]) as session:
         with patch.dict("os.environ", {"HTTPS_PROXY": "http://wrong-proxy:1234"}):
             settings = session.merge_environment_settings(url, {}, None, True, None)
@@ -1752,16 +2050,22 @@ def main():
     parser.add_argument("--capture", action="store_true",
                         help="verify the office list in Chrome and keep checking in that "
                              "browser (one-shot mode; --interval always uses Chrome)")
+    parser.add_argument("--headless", action="store_true",
+                        help="start an owned background Chrome without visible windows; "
+                             "implies --capture for a one-shot check; cannot complete interactive challenges")
     parser.add_argument("--attach", type=int, default=9222,
                         help="Chrome remote-debugging port for single-session --capture "
                              "(ignored with --proxies, where Chrome picks its own port)")
     parser.add_argument("--session-file", default=DEFAULT_SESSION)
-    parser.add_argument("--proxies",
+    connection = parser.add_mutually_exclusive_group()
+    connection.add_argument("--direct", action="store_true",
+                            help="use the current network/VPN; ignore proxies.txt")
+    connection.add_argument("--proxies",
                         help="file with one proxy per line (host:port or "
                              "scheme://user:pass@host:port); continuous mode uses proxies.txt "
                              "automatically when present")
     parser.add_argument("--interval", type=int,
-                        help="target N seconds between starts per proxy (minimum 300); "
+                        help=f"target N seconds between starts per proxy (minimum {MIN_CHECK_GAP}); "
                              "proxies are evenly staggered across that interval; "
                              "without it the script runs once and exits")
     parser.add_argument("--every", type=int,
@@ -1777,6 +2081,10 @@ def main():
     if args.self_test:
         self_test()
         return
+    if args.headless:
+        args.capture = True
+        if args.session_file == DEFAULT_SESSION:
+            args.session_file = ".icp-session-headless.json"
     if args.jitter < 0:
         parser.error("--jitter must be 0 or positive")
     if not Path(args.applicants).exists():
@@ -1787,16 +2095,20 @@ def main():
         parser.error("NIE, name, and nationality are required for every applicant")
     entry = entry_url(roster[0], args)
 
-    if args.proxies is None and (args.interval is not None or args.every is not None) \
+    if not args.direct and args.proxies is None \
+            and (args.interval is not None or args.every is not None) \
             and Path("proxies.txt").is_file():
         args.proxies = "proxies.txt"
     proxies = load_proxies(args.proxies) if args.proxies else [None]
+    if args.headless and any(proxy and urlparse(proxy).username is not None and
+                             urlparse(proxy).scheme not in {"http", "https"} for proxy in proxies):
+        parser.error("--headless supports authenticated HTTP(S) proxies; authenticated SOCKS proxies are unsupported")
     base = Path(args.session_file)
     paths = [session_path(base, proxy) for proxy in proxies] if args.proxies else [base]
     if len(set(paths)) != len(paths):
         parser.error("proxies file contains duplicate entries")
 
-    sessions = [ProxySession(proxy, path) for proxy, path in zip(proxies, paths)]
+    sessions = [ProxySession(proxy, path, headless=args.headless) for proxy, path in zip(proxies, paths)]
 
     interval = args.interval
     if args.every is not None:
@@ -1821,7 +2133,7 @@ def main():
         else:
             for session in sessions:
                 if args.capture:
-                    if not session.recapture(entry, attach=args.attach if not session.proxy else None):
+                    if not session.recapture(entry, attach=args.attach if not session.proxy and not args.headless else None):
                         raise SystemExit(f"[{session.tag}] Could not verify a usable Chrome session")
                 else:
                     session.load()

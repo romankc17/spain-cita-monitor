@@ -26,3 +26,6 @@ output/
 tmp/
 *.har
 *.log
+
+# Shared Postgres connection string.
+.spain-database-url

@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "ICP appointment monitor",
+  "version": "1.0.2",
+  "description": "Check ICP appointments through official forms and alert without booking.",
+  "permissions": ["alarms", "notifications", "storage"],
+  "host_permissions": ["https://icp.administracionelectronica.gob.es/*", "http://127.0.0.1:8765/*"],
+  "background": {"service_worker": "worker.js"},
+  "action": {"default_popup": "popup.html"},
+  "content_scripts": [{
+    "matches": ["https://icp.administracionelectronica.gob.es/icpplus/*", "https://icp.administracionelectronica.gob.es/icpplustieb/*", "https://icp.administracionelectronica.gob.es/icpplustiem/*"],
+    "js": ["classify.js", "content.js"],
+    "run_at": "document_idle"
+  }]
+}

@@ -2,9 +2,17 @@
 
 Checks the Spanish ICP+ site for TIE fingerprint appointments in Barcelona and Madrid. It alerts you when a possible slot appears; it never books or confirms an appointment.
 
-Everything runs through one script, `cita_monitor.py`. In continuous mode it opens one Chrome window per proxy, checks in all of them in parallel on a uniform schedule, and alerts you when a possible slot appears. Alerts are logged in the terminal and also sent as desktop notifications when available.
+## Shared monitor
 
-When `smtp.json` is present, a possible slot also triggers an email in both one-shot and continuous mode. This private, Git-ignored file contains `host`, `port`, `username`, `password`, and `recipient`; the configured recipient is `romanchhetri02@gmail.com`. SMTP uses STARTTLS with certificate verification. No-slot results and browser login prompts do not send email. Delivery failures are logged and do not suppress the appointment result or desktop notification. Keep this file private when moving the monitor to another machine.
+For multiple computers, follow the [shared Supabase setup](docs/shared-supabase.md).
+Run `python3 setup_monitor.py --config-dir ~/spain-private` on each computer.
+The setup command verifies the database before starting the monitor.
+
+## Standalone monitor
+
+The standalone runner uses `cita_monitor.py`. In continuous mode it opens one Chrome window per proxy, checks in all of them in parallel on a uniform schedule, and alerts you when a possible slot appears. Alerts are logged in the terminal and also sent as desktop notifications when available.
+
+When `smtp.json` is present, a possible slot also triggers an email in both one-shot and continuous mode. This private, Git-ignored file contains `host`, `port`, `username`, `password`, and `recipient`; set the recipient to your email address. SMTP uses STARTTLS with certificate verification. No-slot results and browser login prompts do not send email. Delivery failures are logged and do not suppress the appointment result or desktop notification. Keep this file private when moving the monitor to another machine.
 
 ## Run the automation
 

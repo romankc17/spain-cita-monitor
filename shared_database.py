@@ -1,0 +1,89 @@
+"""Postgres storage for the shared monitor scheduler and booking preferences."""
+
+import hashlib
+import os
+from contextlib import contextmanager
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+from uuid import uuid4
+
+from monitor_settings import SESSION_PROXY_HOSTS
+
+CONFIG = Path(__file__).resolve().with_name('.spain-database-url')
+
+
+def proxy_job_key(proxy):
+    parsed = urlsplit(proxy)
+    port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+    session = unquote(parsed.username or '') if parsed.hostname in SESSION_PROXY_HOSTS else ''
+    return hashlib.sha256(f'{parsed.hostname}:{port}/{session}'.encode()).hexdigest()
+
+
+class SharedDatabase:
+    def __init__(self, connection_string):
+        try:
+            import psycopg
+        except ImportError:
+            raise OSError('Install requirements.txt to use the shared database') from None
+        self.driver = psycopg
+        self.connection_string = connection_string
+
+    @classmethod
+    def configured(cls):
+        connection_string = os.environ.get('SPAIN_DATABASE_URL')
+        if connection_string is None:
+            try:
+                connection_string = CONFIG.read_text().strip()
+            except FileNotFoundError:
+                return None
+        if not connection_string:
+            raise OSError('The shared database connection string is empty')
+        return cls(connection_string)
+
+    @contextmanager
+    def connect(self):
+        try:
+            settings = self.driver.conninfo.conninfo_to_dict(self.connection_string)
+            sslmode = settings.get('sslmode')
+            if sslmode not in {'verify-ca', 'verify-full'}:
+                sslmode = 'require'
+            root_cert = settings.get('sslrootcert')
+            if root_cert and root_cert != 'system':
+                root_cert = str(CONFIG.parent / root_cert)
+            with self.driver.connect(self.connection_string, connect_timeout=5, sslmode=sslmode,
+                                     sslrootcert=root_cert,
+                                     prepare_threshold=None) as connection:
+                connection.execute('set local statement_timeout = 1200')
+                yield connection
+        except self.driver.Error:
+            raise OSError('Shared database unavailable. Check the connection and migration.') from None
+
+    def check(self):
+        with self.connect() as connection:
+            connection.execute('select claim_id from spain_monitor.pool where id').fetchone()
+
+    def claim(self, job_key, interval, gap):
+        token = uuid4()
+        with self.connect() as connection:
+            retry_ms, = connection.execute(
+                'select spain_monitor.claim(%s, %s, %s, %s)', (job_key, token, interval, gap)
+            ).fetchone()
+        return (None, retry_ms) if retry_ms else (token, 0)
+
+    def finish(self, token, pause_seconds):
+        with self.connect() as connection:
+            connection.execute('select spain_monitor.finish(%s, %s)', (token, pause_seconds))
+
+    def read_preferences(self):
+        with self.connect() as connection:
+            row = connection.execute('select value from spain_monitor.preferences where id').fetchone()
+        return row[0] if row else None
+
+    def write_preferences(self, preferences):
+        from psycopg.types.json import Jsonb
+
+        with self.connect() as connection:
+            connection.execute(
+                'insert into spain_monitor.preferences (id, value) values (true, %s) '
+                'on conflict (id) do update set value = excluded.value', (Jsonb(preferences),)
+            )
