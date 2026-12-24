@@ -5,7 +5,7 @@ Checks the Spanish ICP+ site for TIE fingerprint appointments in Barcelona and M
 ## Shared monitor
 
 For multiple computers, follow the [shared Supabase setup](docs/shared-supabase.md).
-Run `python3 setup_monitor.py` on each computer.
+Put `.spain-database-url` and `applicants.json` in the project folder once, then run `./run-monitor`.
 The setup command verifies the database before starting the monitor.
 
 ## Standalone monitor

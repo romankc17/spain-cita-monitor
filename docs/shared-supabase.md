@@ -24,16 +24,26 @@ Use macOS or Linux with Python 3.10 or newer, a graphical desktop and internet
 access. Linux also needs Python's venv package and `unzip` for the browser download.
 Stop any older runner before switching a computer over.
 
-1. Extract the setup archive or copy the updated checkout, including the
-   [Supabase CA certificate](../supabase/prod-ca-2021.crt).
-2. Put your local `applicants.json` in the project folder.
-3. Open `.spain-database-url` in the same folder with a text editor. Paste the
-   full restricted connection URL from the original Mac's file as a single line
-   and save it. The filename starts with a dot, so it may be hidden.
-4. From the project folder, run
+Clone the shared branch once.
 
 ```bash
-python3 setup_monitor.py
+git clone --branch shared-monitor https://github.com/romankc17/spain-cita-monitor.git
+cd spain-cita-monitor
+```
+
+For an existing checkout, run `git fetch origin` and `git switch shared-monitor`.
+On subsequent updates, stop the runner and run `git pull --ff-only`.
+
+On each computer, set up the private files once.
+
+1. Put your local `applicants.json` in the project folder.
+2. Open `.spain-database-url` in the same folder with a text editor. Paste the
+   full restricted connection URL from the original Mac's file as a single line
+   and save it. The filename starts with a dot, so it may be hidden.
+3. From the project folder, run
+
+```bash
+./run-monitor
 ```
 
 The installer creates `.venv`, installs the dependencies and downloads Chrome
