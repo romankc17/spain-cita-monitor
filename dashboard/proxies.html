@@ -1,11 +1,115 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Proxy manager · Appointment watch</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/proxies.css"><script defer src="/proxies.js"></script></head>
 <body><header><a class="brand" href="/"><svg viewBox="0 0 40 40" aria-hidden="true"><rect x="3" y="3" width="34" height="34" rx="10"/><path d="M12 26V15m8 11V11m8 15v-8"/></svg><div><strong>Appointment watch</strong><span>Spain ICP / Fingerprints</span></div></a><nav aria-label="Main navigation"><a href="/">Monitor</a><a href="/proxies" aria-current="page">Proxies</a><a href="/booking">Booking</a></nav></header>
-<main class="manager"><section class="manager-intro"><div><h1>Proxy manager</h1><p>Add connections, assign categories, and control which proxies can run.</p></div><div class="manager-actions"><div class="live-status"><span id="connection" class="connection">Connecting…</span><small id="updated">Waiting for the monitor</small></div><button id="manage-categories" disabled>Manage categories</button><button id="add-proxy" class="primary" disabled>Add proxy</button></div></section>
+<main class="manager"><section class="manager-intro"><div><h1>Proxy manager</h1></div><div class="manager-actions"><div class="live-status"><span id="connection" class="connection">Connecting…</span><small id="updated">Waiting for the monitor</small></div><button id="manage-categories" disabled>Manage categories</button><button id="add-proxy" class="primary" disabled>+ Add proxy</button></div></section>
 <div id="feedback" class="feedback" role="status" hidden></div><p id="notice" class="notice" role="status" hidden></p>
-<div class="pool-summary" aria-label="Pool summary"><span><strong id="total">—</strong> configured</span><span><strong id="enabled">—</strong> enabled</span><span><strong id="disabled">—</strong> disabled</span><span><strong id="residential">—</strong> residential</span><a href="/">Monitor controls</a></div>
+<div class="pool-summary" role="group" aria-label="Filter by pool status">
+  <button data-status="all" aria-pressed="true"><strong id="total">—</strong>All proxies</button>
+  <button data-status="enabled" aria-pressed="false"><strong id="enabled">—</strong>Enabled</button>
+  <button data-status="disabled" aria-pressed="false"><strong id="disabled">—</strong>Disabled</button>
+  <button data-status="queued" aria-pressed="false"><strong id="queued">—</strong>Queued</button>
+  <button data-status="quarantined" aria-pressed="false"><strong id="quarantined">—</strong>Quarantined</button>
+  <button data-status="failed" aria-pressed="false"><strong id="failed">—</strong>Has failures</button>
+</div>
+<section class="tools" aria-label="Filter proxies">
+  <label class="search-field">Search<input id="search" type="search" placeholder="Name, port, proxy ID or city" aria-keyshortcuts="/"></label>
+  <label>Category<select id="provider"><option value="all">All categories</option></select></label>
+  <label>Status<select id="status">
+    <option value="all">All statuses</option><option value="enabled">Enabled</option><option value="disabled">Disabled</option>
+    <option value="checking">Checking now</option><option value="queued">Queued</option><option value="quarantined">Quarantined</option>
+    <option value="failed">Has failures</option><option value="cooldown">Cooling down</option>
+    <option value="not_loaded">Restart to load</option><option value="residential">Residential</option>
+    <option value="has_results">Has completed checks</option><option value="no_results">No completed checks</option>
+  </select></label>
+  <label>Sort by<select id="sort">
+    <option value="name">Name / port</option><option value="category">Category / name</option>
+    <option value="checks">Completed checks</option><option value="last">Last result</option>
+    <option value="failures">Failure streak</option><option value="cooldown">Cooldown end</option>
+  </select></label>
+  <button id="reset-filters" class="text-button" hidden>Clear filters</button><button id="export">Export CSV</button>
+</section>
+<section class="inventory" aria-label="Proxy inventory">
+  <div class="selection-bar" hidden>
+    <span id="selection-count" aria-live="polite"></span>
+    <button id="select-matches" class="text-button">Select all matches</button>
+    <button id="clear-selection" class="text-button">Clear selection</button>
+    <div class="bulk-buttons">
+      <button id="bulk-enable">Enable</button><button id="bulk-disable">Disable</button>
+      <label class="sr-only" for="bulk-category">Category for selected proxies</label>
+      <select id="bulk-category"></select><button id="bulk-categorize">Set category</button>
+      <button class="danger" id="bulk-delete">Delete selected</button>
+    </div>
+    <p id="selection-help" hidden></p>
+  </div>
+  <div class="table-scroll">
+    <table aria-label="Configured proxies">
+      <thead><tr>
+        <th class="select-cell"><input id="select-page" type="checkbox" aria-label="Select proxies on this page"></th>
+        <th data-column="name" aria-sort="ascending"><button class="sort-button" data-sort="name">Proxy<span class="sort-icon" aria-hidden="true">↑</span></button></th>
+        <th data-column="category" aria-sort="none"><button class="sort-button" data-sort="category">Category<span class="sort-icon" aria-hidden="true">↕</span></button></th>
+        <th class="enabled-cell">Enabled</th><th>Status</th>
+        <th class="numeric" data-column="checks" aria-sort="none"><button class="sort-button" data-sort="checks">Checks<span class="sort-icon" aria-hidden="true">↕</span></button></th>
+        <th data-column="last" aria-sort="none"><button class="sort-button" data-sort="last">Last result<span class="sort-icon" aria-hidden="true">↕</span></button></th>
+        <th class="actions-heading">Actions</th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p id="empty" class="empty" hidden>No proxies match these filters. <button class="text-button" id="clear-empty">Clear filters</button></p>
+  </div>
+  <div class="pagination">
+    <span id="page-info" aria-live="polite">Loading…</span>
+    <label>Rows <select id="page-size"><option>25</option><option>50</option><option>100</option></select></label>
+    <button id="previous" aria-label="Previous page">Previous</button>
+    <label>Page <select id="page-number" aria-label="Page number"></select></label>
+    <button id="next" aria-label="Next page">Next</button>
+  </div>
+</section>
+<dialog class="inspector" id="inspector" aria-labelledby="detail-name">
+  <div class="inspector-heading"><button id="close-detail" class="dialog-close" aria-label="Close proxy details" autofocus>×</button>
+    <span id="detail-provider"></span><h2 id="detail-name"></h2><p id="detail-state"></p>
+  </div>
+  <dl class="facts">
+    <div><dt>Completed checks</dt><dd id="detail-checks"></dd></div>
+    <div><dt>Current city</dt><dd id="detail-city"></dd></div>
+    <div><dt>Last final result</dt><dd id="detail-last"></dd></div>
+    <div><dt>Cooldown until</dt><dd id="detail-cooldown"></dd></div>
+  </dl>
+  <p id="detail-message"></p>
+  <div class="detail-actions">
+    <button id="check" class="primary">Queue check</button><button id="open">Open browser</button>
+    <button id="toggle">Enable proxy</button><button id="edit-credentials">Update credentials</button>
+    <button id="reset-quarantine" hidden>Reset quarantine</button><button class="danger" id="delete-proxy">Delete proxy</button>
+  </div>
+  <p id="action-help"></p><p id="detail-feedback" role="status" hidden></p>
+  <div class="history-heading"><h3>Recent history</h3><label class="sr-only" for="history-filter">Filter proxy history</label>
+    <select id="history-filter"><option value="all">All activity</option><option value="result">Completed checks</option><option value="error">Errors</option><option value="management">Setting changes</option></select>
+  </div>
+  <ol id="history"></ol>
+</dialog>
+<dialog id="add-dialog" class="add-dialog" aria-labelledby="add-title"><form id="add-form"><div class="dialog-heading"><div><h2 id="add-title">Add proxies</h2><p>Import a proxy list or save one connection.</p></div><button id="close-add" class="dialog-close" type="button" aria-label="Close add proxy form">×</button></div><div class="input-methods" role="group" aria-label="How to add proxies">
+  <button type="button" data-method="single" aria-pressed="true">Single proxy</button>
+  <button type="button" data-method="paste" aria-pressed="false">Paste list</button>
+  <button type="button" data-method="file" aria-pressed="false">Upload file</button>
+</div><div class="category-picker"><label class="form-field">Category<select id="new-category"></select></label><button type="button" id="create-inline" class="text-button">+ New category</button></div><label class="form-field" id="custom-category-field" hidden>Custom category name<input id="new-category-custom" type="text" maxlength="40" autocomplete="off" placeholder="e.g. My residential pool"><small>Start with a letter. Use up to 40 letters, numbers, spaces, hyphens, or underscores.</small></label><div id="paste-proxy-fields" class="proxy-paste" hidden><label class="form-field">Endpoint format<select id="new-proxy-format"><option value="host_port_user_pass">host:port:username:password</option><option value="user_pass_host_port">username:password@host:port</option><option value="csv">CSV: host,port,username,password</option></select><small>Choose the format before pasting your endpoints.</small></label><label class="form-field">Paste multiple endpoints<textarea id="new-proxy-list" rows="6" autocomplete="off" spellcheck="false" placeholder="One endpoint per line"></textarea><small>Every row is validated before any endpoint is saved. Repeated Oxylabs and FloppyData rows receive unique session IDs automatically.</small></label></div><div id="file-proxy-fields" class="proxy-file-import" hidden><label class="form-field">Proxy list file<input id="new-proxy-file" type="file" accept=".txt,.csv,text/plain,text/csv"><small>Upload a .txt or .csv file with host:port:user:password, user:password@host:port, or host,port,user,password rows. CSV headers and blank lines are okay.</small></label><div id="import-selection" class="import-selection" hidden><span id="import-file-name"></span><button id="clear-import" class="text-button" type="button">Remove file</button></div></div><div id="manual-proxy-fields"><label class="form-field">Proxy address<input id="new-proxy" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="host:port or scheme://host:port" required><small>Decodo, DataImpulse, Oxylabs, FloppyData, SOAX, and IPv4 proxy addresses are supported.</small></label><div class="credential-grid"><label class="form-field">Username<input id="new-username" type="text" autocomplete="off"></label><label class="form-field">Password<input id="new-password" type="password" autocomplete="new-password"></label></div><p class="form-note">Authenticated HTTP(S) proxies are supported. Enter credentials above or include them in the proxy URL. Shared monitors save credentials in Supabase. Standalone monitors use a private file.</p></div><p id="import-note" class="form-note" hidden>Every valid row will use the category and initial state below. The whole file is rejected if any row is invalid or duplicated.</p><label class="initial-state"><input id="new-enabled" type="checkbox"><span><strong>Enable immediately</strong><small>Leave unchecked to review the proxies first. New proxies load after a monitor restart.</small></span></label><p id="add-error" class="form-error" role="alert" hidden></p><div class="dialog-actions"><button id="cancel-add" type="button">Cancel</button><button id="save-proxy" class="primary" type="submit">Add proxy</button></div></form></dialog><dialog id="credential-dialog" class="add-dialog" aria-labelledby="credential-title"><form id="credential-form"><div class="dialog-heading"><div><h2 id="credential-title">Update credentials</h2><p id="credential-name"></p></div><button id="close-credentials" class="dialog-close" type="button" aria-label="Close credential editor">×</button></div><p class="form-note">Enter replacement credentials for this proxy. Current values are never displayed. The running session keeps its existing credentials until the monitor restarts.</p><label class="form-field">Username<input id="credential-username" type="text" autocomplete="off" required></label><label class="form-field">Password<input id="credential-password" type="password" autocomplete="new-password" required></label><p id="credential-error" class="form-error" role="alert" hidden></p><div class="dialog-actions"><button id="cancel-credentials" type="button">Cancel</button><button id="save-credentials" class="primary" type="submit">Update credentials</button></div></form></dialog><dialog class="add-dialog" id="categories-dialog" aria-labelledby="categories-title">
+<form id="categories-form">
+  <div class="dialog-heading"><div><h2 id="categories-title">Manage categories</h2><p>Deleting a category keeps its proxies in Other.</p></div>
+  <button type="button" class="dialog-close" id="close-categories" aria-label="Close categories">×</button></div>
+  <label class="form-field">Category<select id="manage-category"></select></label>
+  <label class="form-field" id="name-field">Category name<input id="category-name" maxlength="40" required autocomplete="off" placeholder="e.g. Madrid pool">
+  <small>Start with a letter. Use letters, numbers, spaces, hyphens or underscores.</small></label>
+  <p class="form-error" role="alert" id="category-error" hidden></p>
+  <div class="dialog-actions"><button class="danger" type="button" id="delete-category">Delete category</button><button type="button" id="cancel-category">Cancel</button><button class="primary" id="save-category">Create category</button></div>
+</form></dialog>
+<dialog class="add-dialog" id="delete-dialog" aria-labelledby="delete-title">
+<form id="delete-form">
+  <div class="dialog-heading"><h2 id="delete-title">Confirm deletion</h2></div>
+  <p id="delete-description"></p><ul id="delete-list"></ul>
+  <p class="form-error" role="alert" id="delete-error" hidden></p>
+  <div class="dialog-actions"><button type="button" id="cancel-delete" autofocus>Cancel</button><button id="confirm-delete" class="danger-solid">Delete</button></div>
+</form></dialog>
+
 <details class="inventory proxy-health" id="webshare-health">
-  <summary>Webshare health <span>48 of 49 reachable</span></summary>
+  <summary>Webshare connectivity report <span>15 Dec 2026 · 48 of 49 reachable</span></summary>
   <p id="webshare-health-results">Cloudflare HTTPS connectivity snapshot from <time datetime="2026-12-15">15 December 2026</time>.</p>
   <div class="table-scroll" tabindex="0" role="region" aria-label="Webshare connectivity results">
     <table>
@@ -64,23 +168,4 @@
     </table>
   </div>
 </details>
-<section class="tools" aria-label="Filter proxies"><label class="search-field">Find a proxy<input id="search" type="search" placeholder="Port number, name or city…"></label><label>Category<select id="provider"><option value="all">All categories</option><option value="decodo">Decodo ISP</option><option value="dataimpulse">DataImpulse</option><option value="oxylabs">Oxylabs ISP</option><option value="oxylabs_mobile">Oxylabs Mobile</option><option value="oxylabs_residential">Oxylabs Residential</option><option value="floppydata">FloppyData Residential</option><option value="soax">SOAX Residential / Mobile</option><option value="residential">Webshare Residential</option><option value="webshare">Webshare Proxy Server</option><option value="other">Other</option></select></label><label>Status<select id="status"><option value="all">All statuses</option><option value="enabled">Enabled</option><option value="disabled">Disabled</option><option value="checking">Checking now</option><option value="cooldown">Cooling down</option><option value="not_loaded">Restart to load</option><option value="has_results">Has completed checks</option><option value="no_results">No completed checks</option></select></label><label>Sort by<select id="sort"><option value="name">Name / port</option><option value="category">Category / name</option><option value="checks">Most completed checks</option><option value="last">Latest final result</option></select></label><button id="export">Export view</button></section>
-<div class="manager-layout"><section class="inventory" aria-label="Proxy inventory"><div class="selection-bar"><span id="selection-count">No proxies selected</span><button id="select-matches" class="text-button">Select all matches</button><button id="clear-selection" class="text-button" disabled>Clear</button><div class="bulk-buttons"><button id="bulk-enable" disabled>Enable</button><button id="bulk-disable" disabled>Disable</button><label class="sr-only" for="bulk-category">Category for selected proxies</label><select id="bulk-category" disabled><option value="decodo">Decodo ISP</option><option value="dataimpulse">DataImpulse</option><option value="oxylabs">Oxylabs ISP</option><option value="oxylabs_mobile">Oxylabs Mobile</option><option value="oxylabs_residential">Oxylabs Residential</option><option value="floppydata">FloppyData Residential</option><option value="soax">SOAX Residential / Mobile</option><option value="residential">Webshare Residential</option><option value="webshare">Webshare Proxy Server</option><option value="other">Other</option></select><button id="bulk-categorize" disabled>Set category</button><button class="danger" id="bulk-delete" disabled>Delete selected</button></div></div><p id="selection-help">Select rows to enable, disable, or categorize several proxies together.</p><div class="table-scroll"><table><thead><tr><th class="select-cell"><input id="select-page" type="checkbox" aria-label="Select proxies on this page"></th><th data-column="name" aria-sort="ascending"><button type="button" class="sort-button" data-sort="name">Proxy<span class="sort-icon" aria-hidden="true">↑</span></button></th><th data-column="category" aria-sort="none"><button type="button" class="sort-button" data-sort="category">Category<span class="sort-icon" aria-hidden="true">↕</span></button></th><th>Enabled</th><th>Status</th><th class="numeric" data-column="checks" aria-sort="none"><button type="button" class="sort-button" data-sort="checks">Checks<span class="sort-icon" aria-hidden="true">↕</span></button></th><th data-column="last" aria-sort="none"><button type="button" class="sort-button" data-sort="last">Last final result<span class="sort-icon" aria-hidden="true">↕</span></button></th></tr></thead><tbody id="rows"></tbody></table><p id="empty" class="empty" hidden>No proxies match. Change the filters to see more.</p></div><div class="pagination"><span id="page-info">Loading…</span><label>Rows <select id="page-size"><option>25</option><option>50</option><option>100</option></select></label><button id="previous" aria-label="Previous page">Previous</button><button id="next" aria-label="Next page">Next</button></div></section>
-<aside class="inspector" aria-label="Selected proxy details"><div id="detail-empty"><span class="inspection-icon" aria-hidden="true">⌕</span><h2>Inspect a proxy</h2><p>Click a proxy name to see its status, controls and recent history.</p><p>Checkboxes select ports for bulk actions.</p></div><div id="detail" hidden><div class="inspector-heading"><span id="detail-provider"></span><h2 id="detail-name"></h2><p id="detail-state"></p></div><dl class="facts"><div><dt>Completed checks</dt><dd id="detail-checks"></dd></div><div><dt>Current city</dt><dd id="detail-city"></dd></div><div><dt>Last final result</dt><dd id="detail-last"></dd></div><div><dt>Cooldown until</dt><dd id="detail-cooldown"></dd></div></dl><p id="detail-message"></p><div class="detail-actions"><button id="toggle">Enable proxy</button><button id="edit-credentials">Update credentials</button><button id="check">Queue check</button><button id="open" class="primary">Open browser</button><button id="reset-quarantine" hidden>Reset quarantine</button><button class="danger" id="delete-proxy">Delete proxy</button></div><p id="action-help"></p><div class="history-heading"><h3>Recent history</h3><label class="sr-only" for="history-filter">Filter proxy history</label><select id="history-filter"><option value="all">All activity</option><option value="result">Completed checks</option><option value="error">Errors</option><option value="management">Setting changes</option></select></div><p class="history-scope">History is limited to retained logs. Errors are not successful checks.</p><ol id="history"></ol></div></aside></div><dialog id="add-dialog" class="add-dialog" aria-labelledby="add-title"><form id="add-form"><div class="dialog-heading"><div><h2 id="add-title">Add proxies</h2><p>Import a proxy list or save one connection.</p></div><button id="close-add" class="dialog-close" type="button" aria-label="Close add proxy form">×</button></div><div class="category-picker"><label class="form-field">Category<select id="new-category"><option value="decodo">Decodo ISP</option><option value="dataimpulse">DataImpulse</option><option value="oxylabs">Oxylabs ISP</option><option value="oxylabs_mobile">Oxylabs Mobile</option><option value="oxylabs_residential">Oxylabs Residential</option><option value="floppydata">FloppyData Residential</option><option value="soax">SOAX Residential / Mobile</option><option value="residential">Webshare Residential</option><option value="webshare">Webshare Proxy Server</option><option value="other">Other</option><option value="__new__">Create new category…</option></select></label><button type="button" id="create-inline" class="text-button">+ New category</button></div><label class="form-field" id="custom-category-field" hidden>Custom category name<input id="new-category-custom" type="text" maxlength="40" autocomplete="off" placeholder="e.g. My residential pool"><small>Start with a letter. Use up to 40 letters, numbers, spaces, hyphens, or underscores.</small></label><div id="paste-proxy-fields" class="proxy-paste"><label class="form-field">Endpoint format<select id="new-proxy-format"><option value="host_port_user_pass">host:port:username:password</option><option value="user_pass_host_port">username:password@host:port</option><option value="csv">CSV: host,port,username,password</option></select><small>Choose the format before pasting your endpoints.</small></label><label class="form-field">Paste multiple endpoints<textarea id="new-proxy-list" rows="6" autocomplete="off" spellcheck="false" placeholder="One endpoint per line"></textarea><small>Every row is validated before any endpoint is saved. Repeated Oxylabs and FloppyData rows receive unique session IDs automatically.</small></label></div><p class="form-divider">Or upload a proxy file</p><div class="proxy-file-import"><label class="form-field">Proxy list file<input id="new-proxy-file" type="file" accept=".txt,.csv,text/plain,text/csv"><small>Upload a .txt or .csv file with host:port:user:password, user:password@host:port, or host,port,user,password rows. CSV headers and blank lines are okay.</small></label><div id="import-selection" class="import-selection" hidden><span id="import-file-name"></span><button id="clear-import" class="text-button" type="button">Remove file</button></div></div><div id="manual-proxy-fields"><p class="form-divider">Or add one manually</p><label class="form-field">Proxy address<input id="new-proxy" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="host:port or scheme://host:port" required><small>Decodo, DataImpulse, Oxylabs, FloppyData, SOAX, and IPv4 proxy addresses are supported.</small></label><div class="credential-grid"><label class="form-field">Username<input id="new-username" type="text" autocomplete="off"></label><label class="form-field">Password<input id="new-password" type="password" autocomplete="new-password"></label></div><p class="form-note">Authenticated HTTP(S) proxies are supported. Enter credentials above or include them in the proxy URL. Shared monitors save credentials in Supabase. Standalone monitors use a private file.</p></div><p id="import-note" class="form-note" hidden>Every valid row will use the category and initial state below. The whole file is rejected if any row is invalid or duplicated.</p><label class="initial-state"><input id="new-enabled" type="checkbox"><span><strong>Enable immediately</strong><small>Leave unchecked to review the proxies first. New proxies load after a monitor restart.</small></span></label><p id="add-error" class="form-error" role="alert" hidden></p><div class="dialog-actions"><button id="cancel-add" type="button">Cancel</button><button id="save-proxy" class="primary" type="submit">Add proxy</button></div></form></dialog><dialog id="credential-dialog" class="add-dialog" aria-labelledby="credential-title"><form id="credential-form"><div class="dialog-heading"><div><h2 id="credential-title">Update credentials</h2><p id="credential-name"></p></div><button id="close-credentials" class="dialog-close" type="button" aria-label="Close credential editor">×</button></div><p class="form-note">Enter replacement credentials for this proxy. Current values are never displayed. The running session keeps its existing credentials until the monitor restarts.</p><label class="form-field">Username<input id="credential-username" type="text" autocomplete="off" required></label><label class="form-field">Password<input id="credential-password" type="password" autocomplete="new-password" required></label><p id="credential-error" class="form-error" role="alert" hidden></p><div class="dialog-actions"><button id="cancel-credentials" type="button">Cancel</button><button id="save-credentials" class="primary" type="submit">Update credentials</button></div></form></dialog><dialog class="add-dialog" id="categories-dialog" aria-labelledby="categories-title">
-<form id="categories-form">
-  <div class="dialog-heading"><div><h2 id="categories-title">Manage categories</h2><p>Deleting a category keeps its proxies in Other.</p></div>
-  <button type="button" class="dialog-close" id="close-categories" aria-label="Close categories">×</button></div>
-  <label class="form-field">Category<select id="manage-category"></select></label>
-  <label class="form-field" id="name-field">Category name<input id="category-name" maxlength="40" required autocomplete="off" placeholder="e.g. Madrid pool">
-  <small>Start with a letter. Use letters, numbers, spaces, hyphens or underscores.</small></label>
-  <p class="form-error" role="alert" id="category-error" hidden></p>
-  <div class="dialog-actions"><button class="danger" type="button" id="delete-category">Delete category</button><button type="button" id="cancel-category">Cancel</button><button class="primary" id="save-category">Create category</button></div>
-</form></dialog>
-<dialog class="add-dialog" id="delete-dialog" aria-labelledby="delete-title">
-<form id="delete-form">
-  <div class="dialog-heading"><h2 id="delete-title">Confirm deletion</h2></div>
-  <p id="delete-description"></p><ul id="delete-list"></ul>
-  <p class="form-error" role="alert" id="delete-error" hidden></p>
-  <div class="dialog-actions"><button type="button" id="cancel-delete" autofocus>Cancel</button><button id="confirm-delete" class="danger-solid">Delete</button></div>
-</form></dialog>
 <footer><span>Bulk changes preserve cooldowns. Active checks finish normally.</span><span id="refresh-note">Refreshes every 5 seconds</span></footer></main></body></html>
