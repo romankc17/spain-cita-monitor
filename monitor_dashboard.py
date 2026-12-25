@@ -1218,7 +1218,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         preferences = write_preferences(self.server.runtime, data, shared_database=self.server.shared_database)
                 self.json_reply(200, {'preferences': preferences, 'armed': armed, 'message': 'Preferences saved.'})
             except (ValueError, TypeError):
-                self.json_reply(400, {'message': 'Check the city, date and time ranges, office names and booking contact details.'})
+                self.json_reply(400, {'message': 'Check the city, office names and booking contact details.'})
             except OSError:
                 self.json_reply(503, {'message': 'Could not save preferences. Please try again.'})
             return

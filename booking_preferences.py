@@ -14,6 +14,9 @@ DEFAULTS = {'city': 'either', 'dateFrom': '', 'dateTo': '',
 
 
 def validate_preferences(data):
+    # Keep the legacy fields in storage for older dashboards on the same database.
+    if isinstance(data, dict) and set(data) == {'city', 'offices'}:
+        data = {**DEFAULTS, **data}
     if not isinstance(data, dict) or set(data) != set(DEFAULTS):
         raise ValueError('Provide all booking preference fields.')
     if any(not isinstance(value, str) for value in data.values()):
@@ -96,7 +99,8 @@ def take_preparation(database, applicant, province):
         if not roster or len(roster[0]) != 1 or applicant_for_form(roster[0]) != applicant:
             return None
         connection.execute("update spain_monitor.preferences set value = value - 'preparation' where id")
-        return {**preferences, 'phone': approval['phone'], 'email': approval['email']}
+        return {'city': preferences['city'], 'offices': preferences['offices'],
+                'phone': approval['phone'], 'email': approval['email']}
 
 
 def write_preferences(runtime, data, *, shared_database=None):

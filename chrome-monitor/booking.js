@@ -100,19 +100,17 @@ const IcpBooking = (() => {
     return null;
   }
 
-  function earliest(choices, plan) {
+  function earliest(choices) {
     if (choices.some(choice => !choice?.day)) return null;
     const now = new Intl.DateTimeFormat("sv-SE", {timeZone: "Europe/Madrid", dateStyle: "short", timeStyle: "short"}).format(new Date());
-    const matches = choices.filter(({day, time}) => day + " " + time > now &&
-      (!plan.dateFrom || day >= plan.dateFrom) && (!plan.dateTo || day <= plan.dateTo) &&
-      (!plan.timeFrom || time >= plan.timeFrom) && (!plan.timeTo || time <= plan.timeTo));
+    const matches = choices.filter(({day, time}) => day + " " + time > now);
     matches.sort((a, b) => (a.day + a.time).localeCompare(b.day + b.time));
     if (!matches.length || matches.some((choice, index) => index && choice.day === matches[index-1].day &&
         choice.time === matches[index-1].time)) return null;
     return matches[0];
   }
 
-  function offer(plan) {
+  function offer() {
     const radios = [...document.querySelectorAll('input[type="radio"]')].filter(visible);
     if (!radios.length) {
       const date = single("#txtFecha"), hour = single("#txtHora");
@@ -126,13 +124,13 @@ const IcpBooking = (() => {
         const label = option.textContent.trim();
         return /^(?:[01]?\d|2[0-3]):[0-5]\d$/.test(label) ? {day, time: label.padStart(5, "0"), option} : null;
       });
-      const choice = earliest(choices, plan);
+      const choice = earliest(choices);
       if (!choice || choices.filter(item => item.option.value === choice.option.value).length !== 1) return false;
       hour.value = choice.option.value;
       return hour.selectedOptions[0] === choice.option;
     }
     if (radios.some(radio => radio.checked || !radio.name || radio.name !== radios[0].name)) return false;
-    const choice = earliest(radios.map(appointment), plan);
+    const choice = earliest(radios.map(appointment));
     if (!choice) return false;
     // A checked radio is a local selection. Do not click or dispatch events that can create a hold.
     choice.radio.checked = true;

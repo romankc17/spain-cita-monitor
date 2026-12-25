@@ -8,8 +8,8 @@ const prepareForm = byId('prepare-form')
 const bookingMessages = {
   office: 'Choosing an office in the original ICP tab.',
   contact: 'Preparing the contact form in the original ICP tab.',
-  offer: 'Checking the offered times against your preferences.',
-  selected: 'A matching time is selected. Review it, complete verification and confirm on ICP.',
+  offer: 'Choosing the earliest available appointment.',
+  selected: 'An appointment time is selected. Review it, complete verification and confirm on ICP.',
   manual: 'Automatic preparation stopped. Check the original ICP tab and continue manually.',
 }
 const currentPreferences = () => JSON.stringify(Object.fromEntries(new FormData(form)));
@@ -96,7 +96,6 @@ form.addEventListener('input',()=>{
   const changed=currentPreferences()!==savedPreferences;
   byId('save-state').textContent=changed?'Unsaved changes':'Preferences unchanged';
   feedback('form-feedback','');
-  for(const field of form.querySelectorAll('[aria-invalid]'))field.removeAttribute('aria-invalid');
   updateForm();
 });
 async function savePreferences(action) {
@@ -105,20 +104,12 @@ async function savePreferences(action) {
   const payload = action === 'arm' ? {preferences, contact: Object.fromEntries(new FormData(prepareForm))} : preferences
   const feedbackId = action === 'save' ? 'form-feedback' : 'preparation-feedback'
   feedback(feedbackId, '')
-  for(const [start,end,label] of [['dateFrom','dateTo','date'],['timeFrom','timeTo','time']]){
-    if(preferences[start]&&preferences[end]&&preferences[start]>preferences[end]){
-      byId(end).setAttribute('aria-invalid','true');
-      feedback('form-feedback','Choose an end '+label+' on or after the start '+label+'.');
-      byId(end).focus();
-      return;
-    }
-  }
   saving=true;updateForm();
   try {
     const response=await fetch('/api/booking',{method:'POST',headers:{'Content-Type':'application/json','X-Dashboard-Token':monitor.controlToken},body:JSON.stringify(payload),signal:AbortSignal.timeout(10000)});
     const result=await response.json();
     if(response.ok){
-      savedPreferences=JSON.stringify(result.preferences);
+      savedPreferences=JSON.stringify(preferences);
       armed = result.armed === true
       prepareForm.reset()
       feedback('preparation-feedback', '')
