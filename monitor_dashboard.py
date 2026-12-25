@@ -33,6 +33,7 @@ PROXY_CATEGORIES = {
     'decodo': 'Decodo ISP',
     'dataimpulse': 'DataImpulse',
     'oxylabs': 'Oxylabs ISP',
+    'oxylabs_dc': 'Oxylabs DC',
     'oxylabs_mobile': 'Oxylabs Mobile',
     'oxylabs_residential': 'Oxylabs Residential',
     'floppydata': 'FloppyData Residential',
@@ -41,7 +42,7 @@ PROXY_CATEGORIES = {
     'webshare': 'Webshare Proxy Server',
     'other': 'Other',
 }
-PROXY_ID_PATTERN = r'(?:(?:ES-)?[0-9]{5}(?:-[a-f0-9]{10})?|WS-[a-f0-9]{10}|DI-[0-9]{5}|OX-[1-9][0-9]{0,4}(?:-[a-f0-9]{10})?|FD-[1-9][0-9]{0,4}(?:-[a-f0-9]{10})?|SX-[1-9][0-9]{0,4}(?:-[a-f0-9]{10})?)'
+PROXY_ID_PATTERN = r'(?:(?:ES-)?[0-9]{5}(?:-[a-f0-9]{10})?|WS-[a-f0-9]{10}|DI-[0-9]{5}|DC-[1-9][0-9]{0,4}|OX-[1-9][0-9]{0,4}(?:-[a-f0-9]{10})?|FD-[1-9][0-9]{0,4}(?:-[a-f0-9]{10})?|SX-[1-9][0-9]{0,4}(?:-[a-f0-9]{10})?)'
 
 
 def valid_proxy_category(category):
@@ -165,6 +166,8 @@ def proxy_id(tag):
         return f'ES-{port}' + (f'-{session}' if session else '')
     if host == 'gw.dataimpulse.com' and 10000 <= int(port) <= 20000:
         return f'DI-{port}'
+    if host == 'dc.oxylabs.io':
+        return f'DC-{int(port)}'
     if host in {'isp.oxylabs.io', 'pr.oxylabs.io'}:
         return f'OX-{int(port)}' + (f'-{session}' if session else '')
     if host == 'geo.g-w.info':
@@ -328,6 +331,8 @@ def write_proxy_categories(path, categories, catalog=None):
 
 
 def inferred_proxy_category(identifier, residential=False):
+    if identifier.startswith('DC-'):
+        return 'oxylabs_dc'
     if identifier.startswith('DI-'):
         return 'dataimpulse'
     if identifier.startswith('OX-'):
@@ -436,6 +441,7 @@ def configured_proxies(path=None, categories=None, *, entries=None):
                  f'DataImpulse {parsed.port}' if identifier.startswith('DI-') else
                  f'Oxylabs Mobile {identifier[3:].replace("-", " · ")}' if oxylabs_mobile else
                  f'Oxylabs Residential {identifier[3:].replace("-", " · ")}' if oxylabs_residential else
+                 f'Oxylabs DC {parsed.port}' if identifier.startswith('DC-') else
                  f'Oxylabs ISP {parsed.port}' if identifier.startswith('OX-') else
                  f'FloppyData Residential {identifier[3:].replace("-", " · ")}' if identifier.startswith('FD-') else
                  f'SOAX Residential / Mobile {identifier[3:].replace("-", " · ")}' if identifier.startswith('SX-') else
@@ -522,6 +528,7 @@ def snapshot(runtime, source=None, configured=None, categories=None):
                  'Checking slots with a direct availability request.')):
             confirmed_phase = 'menu'
         label = configured.get(tag, {}).get('label') or (f'DataImpulse {identifier[3:]}' if identifier.startswith('DI-') else
+                 f'Oxylabs DC {identifier[3:]}' if identifier.startswith('DC-') else
                  f'Oxylabs ISP {identifier[3:]}' if identifier.startswith('OX-') else
                  f'FloppyData Residential {identifier[3:].replace("-", " · ")}' if identifier.startswith('FD-') else
                  f'SOAX Residential / Mobile {identifier[3:]}' if identifier.startswith('SX-') else
