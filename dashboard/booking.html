@@ -4,25 +4,25 @@
 <body>
 <header><a class="brand" href="/"><svg viewBox="0 0 40 40" aria-hidden="true"><rect x="3" y="3" width="34" height="34" rx="10"/><path d="M12 26V15m8 11V11m8 15v-8"/></svg><div><strong>Appointment watch</strong><span>Spain ICP / Fingerprints</span></div></a><nav aria-label="Main navigation"><a href="/">Monitor</a><a href="/proxies">Proxies</a><a href="/booking" aria-current="page">Booking</a></nav></header>
 <main class="booking-main">
-<section class="booking-intro"><div><p class="location">Madrid &amp; Barcelona</p><h1>Your next appointment.</h1><p>Set your preferences here. Select and confirm your appointment on the official ICP website.</p></div><span class="booking-label">Manual booking</span></section>
+<section class="booking-intro"><h1>Booking</h1><p>Review your preferences and confirm the appointment on the official ICP website.</p></section>
 <div class="booking-layout">
 <section class="booking-form-panel" aria-labelledby="preferences-title">
-<div class="panel-heading"><h2 id="preferences-title">Appointment preferences</h2><p>For your saved applicant’s fingerprint / TIE appointment.</p></div>
+<div class="panel-heading"><h2 id="preferences-title">Appointment preferences</h2><p id="storage-info">For your TIE fingerprint appointment.</p></div>
 <form id="booking-form">
-<fieldset><legend>Where can you attend?</legend><div class="city-choices"><label><input type="radio" name="city" value="either" checked><span>Either city<small>Madrid or Barcelona</small></span></label><label><input type="radio" name="city" value="Madrid"><span>Madrid<small>Madrid province</small></span></label><label><input type="radio" name="city" value="Barcelona"><span>Barcelona<small>Barcelona province</small></span></label></div></fieldset>
-<fieldset><legend>When can you attend?</legend><p class="field-help">Leave a limit blank if you have no restriction. Times are local to Madrid and Barcelona.</p><div class="field-grid"><label>Earliest date<input type="date" name="dateFrom" id="dateFrom"></label><label>Latest date<input type="date" name="dateTo" id="dateTo"></label><label>From time<input type="time" name="timeFrom" id="timeFrom"></label><label>Until time<input type="time" name="timeTo" id="timeTo"></label></div></fieldset>
-<label class="office-field">Office preferences <span>Optional</span><textarea name="offices" id="offices" rows="3" maxlength="240" placeholder="For example, AVDA POBLADOS in Madrid, or any Barcelona office"></textarea></label>
-<p class="field-help">These preferences are saved on this computer for manual review. They do not change the monitor or automatically select an appointment.</p>
-<div class="form-actions"><button type="submit" class="primary" id="save-preferences" disabled>Save preferences</button><span id="save-state">Loading preferences…</span></div>
-<p id="form-feedback" role="status" hidden></p>
+<fieldset disabled><legend>Where can you attend?</legend><div class="city-choices"><label><input type="radio" name="city" value="either" checked><span>Either city</span></label><label><input type="radio" name="city" value="Madrid"><span>Madrid</span></label><label><input type="radio" name="city" value="Barcelona"><span>Barcelona</span></label></div></fieldset>
+<fieldset disabled><legend>When can you attend?</legend><p class="field-help">Leave any field blank for flexibility. Times are in Spain.</p><div class="field-grid"><label>Earliest date<input type="date" name="dateFrom" id="dateFrom"></label><label>Latest date<input type="date" name="dateTo" id="dateTo"></label><label>From time<input type="time" name="timeFrom" id="timeFrom"></label><label>Until time<input type="time" name="timeTo" id="timeTo"></label></div></fieldset>
+<label class="office-field">Office preferences <span>Optional</span><textarea disabled name="offices" id="offices" rows="3" maxlength="240" placeholder="Preferred offices or areas"></textarea></label>
+<div class="field-note"><span>For manual review. The monitor checks all offices.</span><span id="office-count">0 / 240</span></div>
+<div class="form-actions"><button type="submit" class="primary" id="save-preferences" disabled>Save preferences</button><span id="save-state" role="status">Loading preferences…</span></div>
+<p id="form-feedback" role="alert" hidden></p>
 </form>
 </section>
-<section class="booking-session" aria-labelledby="session-title"><div class="panel-heading"><span class="session-status" id="session-status">Connecting to monitor</span><h2 id="session-title">Continue your booking</h2><p id="session-description">Reading the latest monitor report…</p></div>
-<div class="session-body"><dl class="session-details"><div><dt>Detected city</dt><dd id="session-city">—</dd></div><div><dt>Proxy port</dt><dd id="session-port">—</dd></div><div><dt>Detection time</dt><dd id="session-time">—</dd></div></dl>
-<button id="open-session" class="primary full-width" disabled>Open preserved browser</button><p class="field-help">Uses the Chrome for Testing session kept by the monitor. Keep its proxy connection and tab open while you book.</p><p id="session-feedback" role="status" hidden></p>
-<div class="manual-start"><h3>Start a manual booking</h3><p>Open ICP in your regular browser and choose the province and fingerprinting procedure. This starts a separate session and does not use the monitor’s proxy.</p><a id="official-link" class="button-link" href="https://icp.administracionelectronica.gob.es/icpplus/index.html" target="_blank" rel="noopener noreferrer">Open official ICP website <span aria-hidden="true">↗</span></a></div>
+<section class="booking-session" aria-labelledby="session-title"><div class="panel-heading"><span class="session-status" id="session-status">Connecting to monitor</span><h2 id="session-title">Appointment availability</h2><p id="session-description">Reading the latest monitor report…</p></div>
+<div class="session-body"><dl class="session-details" hidden><div><dt>Detected city</dt><dd id="session-city">—</dd></div><div><dt>Proxy port</dt><dd id="session-port">—</dd></div><div><dt>Detection time</dt><dd id="session-time">—</dd></div></dl>
+<button id="open-session" class="primary full-width" hidden disabled>Open preserved browser</button><p id="session-feedback" role="status" hidden></p>
+<div class="manual-start"><p>Choose the province and fingerprinting procedure on ICP.</p><a id="official-link" class="button-link" href="https://icp.administracionelectronica.gob.es/icpplus/index.html" target="_blank" rel="noopener noreferrer">Open official ICP website <span aria-hidden="true">↗</span></a></div>
 </div></section>
 </div>
-<section class="booking-steps" aria-labelledby="steps-title"><h2 id="steps-title">Finish on the official website</h2><ol><li><strong>Review the offer</strong><span>Check the applicant, procedure, office, date and time against your preferences.</span></li><li><strong>Provide contact details</strong><span>Enter your phone and email directly on ICP and complete any verification it requests.</span></li><li><strong>Save the confirmation</strong><span>After ICP confirms your booking, save the reference and appointment PDF.</span></li></ol><p>A possible-slot alert is not a reservation. This page does not submit or confirm appointments.</p></section>
-<footer><a href="/">Back to monitor</a></footer>
+<details class="booking-steps"><summary>How to finish your booking</summary><ol><li><strong>Review the offer</strong><span>Check the applicant, procedure, office, date and time against your preferences.</span></li><li><strong>Provide contact details</strong><span>Enter your phone and email directly on ICP and complete any verification it requests.</span></li><li><strong>Save the confirmation</strong><span>After ICP confirms your booking, save the reference and appointment PDF.</span></li></ol><p>ICP reserves the appointment only after you confirm it there.</p></details>
+
 </main></body></html>

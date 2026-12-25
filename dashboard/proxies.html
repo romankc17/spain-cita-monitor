@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Proxy manager · Appointment watch</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/proxies.css"><script defer src="/proxies.js"></script></head>
 <body><header><a class="brand" href="/"><svg viewBox="0 0 40 40" aria-hidden="true"><rect x="3" y="3" width="34" height="34" rx="10"/><path d="M12 26V15m8 11V11m8 15v-8"/></svg><div><strong>Appointment watch</strong><span>Spain ICP / Fingerprints</span></div></a><nav aria-label="Main navigation"><a href="/">Monitor</a><a href="/proxies" aria-current="page">Proxies</a><a href="/booking">Booking</a></nav></header>
-<main class="manager"><section class="manager-intro"><div><h1>Proxy manager</h1></div><div class="manager-actions"><div class="live-status"><span id="connection" class="connection">Connecting…</span><small id="updated">Waiting for the monitor</small></div><button id="manage-categories" disabled>Manage categories</button><button id="add-proxy" class="primary" disabled>+ Add proxy</button></div></section>
+<main class="manager"><section class="manager-intro"><div><h1>Proxy manager</h1></div><div class="manager-actions"><div class="live-status"><span id="connection" role="status" class="connection">Connecting…</span><small id="updated">Waiting for the monitor</small></div><button id="manage-categories" disabled>Manage categories</button><button id="add-proxy" class="primary" disabled>+ Add proxy</button></div></section>
 <div id="feedback" class="feedback" role="status" hidden></div><p id="notice" class="notice" role="status" hidden></p>
 <div class="pool-summary" role="group" aria-label="Filter by pool status">
   <button data-status="all" aria-pressed="true"><strong id="total">—</strong>All proxies</button>
@@ -26,7 +26,7 @@
     <option value="checks">Completed checks</option><option value="last">Last result</option>
     <option value="failures">Failure streak</option><option value="cooldown">Cooldown end</option>
   </select></label>
-  <button id="reset-filters" class="text-button" hidden>Clear filters</button><button id="export">Export CSV</button>
+  <button id="reset-filters" class="text-button" hidden>Clear filters</button><button id="export" disabled>Export CSV</button>
 </section>
 <section class="inventory" aria-label="Proxy inventory">
   <div class="selection-bar" hidden>
@@ -108,64 +108,4 @@
   <div class="dialog-actions"><button type="button" id="cancel-delete" autofocus>Cancel</button><button id="confirm-delete" class="danger-solid">Delete</button></div>
 </form></dialog>
 
-<details class="inventory proxy-health" id="webshare-health">
-  <summary>Webshare connectivity report <span>15 Dec 2026 · 48 of 49 reachable</span></summary>
-  <p id="webshare-health-results">Cloudflare HTTPS connectivity snapshot from <time datetime="2026-12-15">15 December 2026</time>.</p>
-  <div class="table-scroll" tabindex="0" role="region" aria-label="Webshare connectivity results">
-    <table>
-      <thead><tr><th scope="col">Port</th><th scope="col">Connectivity</th><th scope="col">Exit country</th><th scope="col" class="numeric">Response time</th></tr></thead>
-      <tbody>
-        <tr><td>5477</td><td>Working</td><td>Spain</td><td class="numeric">0.995 s</td></tr>
-        <tr><td>5500</td><td>Working</td><td>Spain</td><td class="numeric">1.043 s</td></tr>
-        <tr><td>5535</td><td>Working</td><td>Spain</td><td class="numeric">0.928 s</td></tr>
-        <tr><td>5558</td><td>Working</td><td>Spain</td><td class="numeric">1.095 s</td></tr>
-        <tr><td>5587</td><td>Working</td><td>Spain</td><td class="numeric">0.887 s</td></tr>
-        <tr><td>5607</td><td>Working</td><td>Spain</td><td class="numeric">0.928 s</td></tr>
-        <tr><td>5657</td><td>Working</td><td>Spain</td><td class="numeric">0.847 s</td></tr>
-        <tr><td>5658</td><td>Working</td><td>Spain</td><td class="numeric">0.878 s</td></tr>
-        <tr><td>5672</td><td>Working</td><td>Spain</td><td class="numeric">0.947 s</td></tr>
-        <tr><td>5746</td><td>Working</td><td>Spain</td><td class="numeric">1.144 s</td></tr>
-        <tr><td>6001</td><td>Working</td><td>Spain</td><td class="numeric">0.952 s</td></tr>
-        <tr><td>6033</td><td>Working</td><td>Spain</td><td class="numeric">14.647 s</td></tr>
-        <tr><td>6060</td><td>Working</td><td>Spain</td><td class="numeric">0.988 s</td></tr>
-        <tr><td>6068</td><td>Working</td><td>Spain</td><td class="numeric">11.341 s</td></tr>
-        <tr><td>6093</td><td>Working</td><td>Spain</td><td class="numeric">0.942 s</td></tr>
-        <tr><td>6101</td><td>Working</td><td>Spain</td><td class="numeric">0.867 s</td></tr>
-        <tr><td>6123</td><td>Working</td><td>Spain</td><td class="numeric">0.907 s</td></tr>
-        <tr><td>6134</td><td>Working</td><td>Spain</td><td class="numeric">1.227 s</td></tr>
-        <tr><td>6145</td><td>Working</td><td>Spain</td><td class="numeric">0.956 s</td></tr>
-        <tr><td>6147</td><td>Working</td><td>Spain</td><td class="numeric">0.997 s</td></tr>
-        <tr><td>6163</td><td>Working</td><td>Spain</td><td class="numeric">0.945 s</td></tr>
-        <tr><td>6192</td><td>Working</td><td>Spain</td><td class="numeric">1.016 s</td></tr>
-        <tr><td>6236</td><td>Working</td><td>Spain</td><td class="numeric">1.173 s</td></tr>
-        <tr><td>6276</td><td>Working</td><td>Spain</td><td class="numeric">1.352 s</td></tr>
-        <tr><td>6417</td><td>Tunnel failed (HTTP 502)</td><td>Unverified</td><td class="numeric">—</td></tr>
-        <tr><td>6477</td><td>Working</td><td>Spain</td><td class="numeric">0.996 s</td></tr>
-        <tr><td>6486</td><td>Working</td><td>Spain</td><td class="numeric">1.224 s</td></tr>
-        <tr><td>6575</td><td>Working</td><td>Spain</td><td class="numeric">1.108 s</td></tr>
-        <tr><td>6579</td><td>Working</td><td>Spain</td><td class="numeric">13.919 s</td></tr>
-        <tr><td>6598</td><td>Working</td><td>Spain</td><td class="numeric">0.790 s</td></tr>
-        <tr><td>6628</td><td>Working</td><td>Spain</td><td class="numeric">1.060 s</td></tr>
-        <tr><td>6661</td><td>Working</td><td>Spain</td><td class="numeric">1.159 s</td></tr>
-        <tr><td>6675</td><td>Working</td><td>Spain</td><td class="numeric">1.090 s</td></tr>
-        <tr><td>6789</td><td>Working</td><td>Spain</td><td class="numeric">1.121 s</td></tr>
-        <tr><td>6808</td><td>Working</td><td>Spain</td><td class="numeric">1.125 s</td></tr>
-        <tr><td>6819</td><td>Working</td><td>Spain</td><td class="numeric">1.140 s</td></tr>
-        <tr><td>6827</td><td>Working</td><td>Spain</td><td class="numeric">1.098 s</td></tr>
-        <tr><td>6893</td><td>Working</td><td>Spain</td><td class="numeric">1.173 s</td></tr>
-        <tr><td>6894</td><td>Working</td><td>Spain</td><td class="numeric">14.499 s</td></tr>
-        <tr><td>6911</td><td>Working</td><td>Spain</td><td class="numeric">1.129 s</td></tr>
-        <tr><td>6936</td><td>Working</td><td>Spain</td><td class="numeric">10.489 s</td></tr>
-        <tr><td>7065</td><td>Working after retry</td><td>Spain</td><td class="numeric">5.248 s</td></tr>
-        <tr><td>7070</td><td>Working</td><td>Spain</td><td class="numeric">10.337 s</td></tr>
-        <tr><td>7238</td><td>Working</td><td>Spain</td><td class="numeric">1.163 s</td></tr>
-        <tr><td>7506</td><td>Working after retry</td><td>Spain</td><td class="numeric">3.640 s</td></tr>
-        <tr><td>7640</td><td>Working</td><td>Spain</td><td class="numeric">0.880 s</td></tr>
-        <tr><td>7731</td><td>Working</td><td>Spain</td><td class="numeric">1.068 s</td></tr>
-        <tr><td>7754</td><td>Working</td><td>Spain</td><td class="numeric">0.995 s</td></tr>
-        <tr><td>7838</td><td>Working</td><td>Spain</td><td class="numeric">11.261 s</td></tr>
-      </tbody>
-    </table>
-  </div>
-</details>
-<footer><span>Bulk changes preserve cooldowns. Active checks finish normally.</span><span id="refresh-note">Refreshes every 5 seconds</span></footer></main></body></html>
+</main></body></html>

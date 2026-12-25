@@ -1,20 +1,102 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Spain · Appointment watch</title><link rel="stylesheet" href="/style.css"><script defer src="/session-view.js"></script><script defer src="/app.js"></script></head>
 <body>
-<header><div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><rect x="3" y="3" width="34" height="34" rx="10"/><path d="M12 26V15m8 11V11m8 15v-8"/></svg><div><strong>Appointment watch</strong><span>Spain ICP / Fingerprints</span></div></div><div class="header-actions"><a href="/proxies" class="booking-nav">Proxies</a><a href="/booking" class="booking-nav">Booking</a><span id="connection" class="connection">Connecting…</span><button id="run" class="primary" disabled>Start monitor</button><button id="stop" disabled>Stop monitor</button></div></header>
-<main><section class="intro"><div><div class="location"><span class="pin">⌖</span><span id="province">Madrid</span></div><h1>Live proxy progress</h1><p>Follow each check from province selection to the availability result.</p></div><details class="schedule"><summary>Schedule &amp; controls</summary><strong><span id="gap">30</span>s between starts <i>/</i> <span id="interval">30</span>s per proxy</strong><small id="pool-turn">Waiting for the current schedule</small><small id="transport-mode">Direct API on next start</small><small id="transport-help">One fast availability request per scheduled turn; fresh browser preparation is still required.</small><button id="reset-countdowns" type="button" disabled>Reset round</button><small id="reset-help">Quarantines remain in effect.</small></details></section>
-<section class="location-controls" aria-label="Location settings"><label for="location-mode">Check location</label><select id="location-mode"><option value="Madrid">Madrid only</option><option value="Barcelona">Barcelona only</option><option value="alternate">Madrid + Barcelona (ready first)</option></select><button id="apply-location">Apply location</button><span id="location-help">Changes apply to the next check; active checks finish in their original city.</span></section>
-<div id="notice" class="notice" role="status" hidden></div><div id="feedback" class="feedback" role="status" hidden></div>
-<section class="live-board" aria-labelledby="live-title">
-  <div class="live-heading"><div><h2 id="live-title">Working now</h2><p id="live-subtitle">Waiting for the first monitor report</p></div><div class="live-tools"><span id="live-freshness" class="freshness">Connecting…</span><label class="session-toggle"><input id="show-ready" type="checkbox" checked> Include prepared browsers</label></div></div>
-  <div class="live-column-head" aria-hidden="true"><span>Proxy &amp; location</span><span>Progress through the official forms</span><span>Last report</span></div>
-  <div id="live-sessions" class="live-sessions"><p class="empty">Connecting to your proxy pool…</p></div>
-  <div class="live-foot"><span><i class="stage-key confirmed"></i> Confirmed page</span><span><i class="stage-key expected"></i> Next page expected</span><span>Progress updates with each monitor report.</span></div>
-</section>
-<section class="metrics" aria-label="Monitor summary"><div><span>Completed checks</span><strong id="completed">—</strong><small>Final availability results only</small></div><div><span>Enabled ports with results</span><strong id="successful">—</strong><small>Have completed at least one check</small></div><div><span>Checking now</span><strong id="checking">—</strong><small>Following the official forms</small></div><div><span>Cooling down</span><strong id="cooldown">—</strong><small>Waiting after a failed check</small></div></section>
-<div class="workspace"><section class="fleet"><div class="section-heading"><div><h2>Proxy sessions</h2><p>Select a port to focus its activity.</p></div><div><button id="clear" class="text-button" hidden>Clear selection</button> <button id="show-disabled" class="text-button" type="button" aria-pressed="false" hidden>Show disabled</button></div></div><div class="fleet-filters"><label for="proxy-provider">Provider</label><select id="proxy-provider"><option value="all">All providers</option><option value="decodo">Decodo ISP</option><option value="webshare">Webshare Proxy Server</option><option value="residential">Webshare Residential</option><option value="dataimpulse">DataImpulse</option><option value="oxylabs">Oxylabs ISP</option><option value="oxylabs_mobile">Oxylabs Mobile</option><option value="oxylabs_residential">Oxylabs Residential</option><option value="floppydata">FloppyData Residential</option><option value="soax">SOAX Residential / Mobile</option></select></div><div class="fleet-labels"><span>Port / current state</span><span>Checks</span><span>Next turn</span></div><div id="proxies" class="proxy-list"><p class="empty">Waiting for monitor data…</p></div><div class="fleet-foot"><span class="legend-dot"></span> A check never books or reserves a slot.</div></section>
-<section class="activity"><div class="section-heading"><div><h2 id="activity-title">Successful checks timeline</h2><p id="activity-subtitle">Completed availability checks only</p></div><button id="pause">Pause feed</button></div><p id="check-activity" class="stream-meta" aria-live="polite"></p><div class="filters"><div class="tabs" role="group" aria-label="Event type"><button data-filter="result" aria-pressed="true">Successful checks</button><button data-filter="slot" aria-pressed="false">Slots found</button><button data-filter="all" aria-pressed="false">All events</button><button data-filter="error" aria-pressed="false">Errors</button></div><select id="city-filter" aria-label="Filter events by city"><option value="">All cities</option><option>Madrid</option><option>Barcelona</option></select><label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Search events…" aria-label="Search events"></label></div><div class="stream-meta"><span id="event-count">Loading activity…</span><span>Newest first</span></div><div id="events" class="events" tabindex="0" aria-label="Monitor event log"></div><div class="activity-foot"><span id="updated">Waiting for a live report</span><span>Madrid, Spain (ES) + Kathmandu, Nepal (NP)</span></div></section></div>
-<footer><span>Local workspace <span class="footer-separator">/</span> Fingerprint appointments in Spain</span><span>Refreshes every 3 seconds</span></footer></main>
+<header><a class="brand" href="/"><svg viewBox="0 0 40 40" aria-hidden="true"><rect x="3" y="3" width="34" height="34" rx="10"/><path d="M12 26V15m8 11V11m8 15v-8"/></svg><div><strong>Appointment watch</strong><span>Spain ICP / Fingerprints</span></div></a><nav aria-label="Main navigation"><a href="/" aria-current="page">Monitor</a><a href="/proxies">Proxies</a><a href="/booking">Booking</a></nav></header>
+<main class="monitor-main">
+  <section class="overview" aria-label="Monitor controls">
+    <div class="overview-heading">
+      <div class="monitor-title">
+        <h1 id="province">Appointment monitor</h1>
+        <span class="connection" id="connection" role="status">Connecting…</span>
+      </div>
+      <div class="header-actions">
+        <details class="schedule">
+          <summary>Schedule</summary>
+          <div class="schedule-panel">
+            <strong><span id="gap">30</span>s between starts · <span id="interval">30</span>s per proxy</strong>
+            <small id="pool-turn"></small><small id="transport-mode"></small><small id="transport-help"></small>
+            <button id="reset-countdowns" type="button" disabled>Reset round</button>
+            <small id="reset-help"></small>
+          </div>
+        </details>
+        <button id="run" class="primary" disabled>Start monitor</button>
+        <button id="stop" class="stop-button" hidden disabled>Stop monitor</button>
+      </div>
+    </div>
+    <div class="location-controls">
+      <label for="location-mode">Check location</label>
+      <select id="location-mode" disabled>
+        <option value="Madrid">Madrid</option><option value="Barcelona">Barcelona</option>
+        <option value="alternate">Madrid + Barcelona</option>
+      </select>
+      <button id="apply-location" disabled>Apply location</button>
+      <span id="location-help">TIE fingerprints · Any office · Without Cl@ve</span>
+    </div>
+    <div id="notice" class="notice" role="status" hidden></div>
+    <div id="feedback" class="feedback" role="status" hidden></div>
+    <section class="metrics" aria-label="Monitor summary">
+      <div class="latest-result">
+        <span>Latest result</span>
+        <strong id="latest-result">—</strong>
+        <small id="latest-time"></small>
+      </div>
+      <div><span>Completed checks</span><strong id="completed">—</strong><small id="recent-results"></small></div>
+      <div><span>Enabled proxies</span><strong id="successful">—</strong><small id="with-results"></small></div>
+      <div><span id="checking-label">Checking now</span><strong id="checking">—</strong><small id="cooldown"></small></div>
+    </section>
+  </section>
+  <section class="live-board" aria-labelledby="live-title" hidden>
+    <div class="live-heading"><div><h2 id="live-title">Live checks</h2><p id="live-subtitle"></p></div>
+      <div class="live-tools"><span id="live-freshness" class="freshness"></span>
+        <label class="session-toggle"><input id="show-ready" type="checkbox" checked> Include prepared browsers</label>
+      </div>
+    </div>
+    <div class="live-column-head" aria-hidden="true"><span>Proxy and location</span><span>Form progress</span><span>Last report</span></div>
+    <div id="live-sessions" class="live-sessions"></div>
+    <div class="live-foot"><span><i class="stage-key confirmed"></i> Confirmed page</span><span><i class="stage-key expected"></i> Next page expected</span></div>
+  </section>
+  <div class="workspace">
+    <section class="fleet" aria-label="Proxy sessions">
+      <div class="section-heading">
+        <h2>Proxy sessions</h2>
+        <button id="show-disabled" class="text-button" type="button" aria-pressed="false" hidden>Show disabled</button>
+      </div>
+      <div class="fleet-filters">
+        <input id="proxy-search" type="search" aria-label="Find a proxy" placeholder="Name or port">
+        <select id="proxy-provider" aria-label="Proxy category"><option value="all">All categories</option></select>
+      </div>
+      <div class="fleet-labels"><span>Proxy</span><span>Checks</span><span id="turn-label">Last check</span></div>
+      <div id="proxies" class="proxy-list"><p class="empty">Waiting for monitor data…</p></div>
+      <div class="fleet-foot"><a href="/proxies">Manage proxies</a></div>
+    </section>
+    <section class="activity" aria-labelledby="activity-title">
+      <div class="section-heading">
+        <h2 id="activity-title">Activity</h2>
+        <button id="pause" disabled>Pause feed</button>
+      </div>
+      <div class="filters">
+        <div class="tabs" role="group" aria-label="Event type">
+          <button data-filter="result" aria-pressed="true">Results</button>
+          <button data-filter="slot" aria-pressed="false">Slots found</button>
+          <button data-filter="error" aria-pressed="false">Errors</button>
+          <button data-filter="all" aria-pressed="false">All events</button>
+        </div>
+        <div class="event-filters">
+          <select id="city-filter" aria-label="Filter events by city"><option value="">All cities</option><option>Madrid</option><option>Barcelona</option></select>
+          <input id="search" type="search" placeholder="Search events" aria-label="Search events">
+          <button id="reset-filters" class="text-button" hidden>Reset filters</button>
+        </div>
+      </div>
+      <div class="stream-meta">
+        <span id="event-count">Loading activity…</span>
+        <button id="clear" class="text-button" hidden>Clear proxy</button>
+        <span id="check-activity"></span>
+      </div>
+      <div id="events" class="events" tabindex="0" aria-label="Monitor event log"></div>
+      <div class="activity-foot"><span id="updated">Waiting for a monitor report</span><span>Spain (ES) · Nepal (NP)</span></div>
+    </section>
+  </div>
+</main>
 <dialog id="detail" class="proxy-drawer" aria-labelledby="detail-title">
   <div class="drawer-content">
     <div class="drawer-header">
@@ -25,20 +107,20 @@
       <button id="close-detail" class="drawer-close" type="button" aria-label="Close proxy actions" autofocus>×</button>
     </div>
     <p id="detail-message" class="drawer-message"></p>
-    <section class="drawer-progress" aria-label="Current check progress"><h3 id="detail-progress-title">Current progress</h3><p id="detail-progress-caption"></p><div id="detail-journey"></div></section>
+    <section class="drawer-progress" aria-label="Current check progress"><p id="detail-progress-caption"></p><div id="detail-journey"></div></section>
     <dl class="drawer-facts">
       <div><dt>Location</dt><dd id="detail-city"></dd></div>
-      <div><dt>Last confirmed page</dt><dd id="detail-confirmed"></dd></div>
-      <div><dt>Next page expected</dt><dd id="detail-expected"></dd></div>
+      <div id="confirmed-row"><dt>Last confirmed page</dt><dd id="detail-confirmed"></dd></div>
+      <div id="expected-row"><dt>Next page expected</dt><dd id="detail-expected"></dd></div>
       <div><dt>Browser</dt><dd id="detail-browser"></dd></div>
       <div><dt>Availability check</dt><dd id="detail-transport"></dd></div>
-      <div><dt>Next eligible turn</dt><dd id="detail-next"></dd></div>
+      <div><dt id="detail-turn-label">Next eligible turn</dt><dd id="detail-next"></dd></div>
       <div><dt>Consecutive failed checks</dt><dd id="detail-failures"></dd></div>
-      <div><dt>Last final result</dt><dd id="detail-last"></dd></div>
+      <div><dt>Last result</dt><dd id="detail-last"></dd></div>
       <div><dt>Worker last reported</dt><dd id="detail-report"></dd></div>
     </dl>
     <div class="drawer-actions">
-      <button id="check-port" class="primary" type="button">Check this port</button>
+      <button id="check-port" class="primary" type="button">Queue check</button>
       <button id="open-proxy" type="button">Open browser</button>
       <button id="reset-quarantine" type="button" hidden>Reset quarantine</button>
       <button id="toggle-proxy" type="button">Disable proxy</button>

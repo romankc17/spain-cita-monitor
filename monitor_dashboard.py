@@ -1263,7 +1263,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         assets = {'/': ('index.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
                   '/session-view.js': ('session-view.js', 'text/javascript; charset=utf-8'), '/style.css': ('style.css', 'text/css; charset=utf-8')}
-        assets.update({'/booking': ('booking.html', 'text/html; charset=utf-8'),
+        assets.update({'/dm-sans.woff2': ('dm-sans.woff2', 'font/woff2'),
+                       '/booking': ('booking.html', 'text/html; charset=utf-8'),
                        '/booking.js': ('booking.js', 'text/javascript; charset=utf-8'),
                        '/booking.css': ('booking.css', 'text/css; charset=utf-8')})
         assets.update({'/proxies': ('proxies.html', 'text/html; charset=utf-8'),
@@ -1290,6 +1291,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                     categories=read_proxy_categories(control.categories_path))
                     data['categories'] = category_catalog(control.categories_path)
                 data['controlToken'] = self.server.token
+                data['preferencesShared'] = self.server.shared_database is not None
                 data['processAlive'] = self.server.control.owned_pid() is not None
                 if not data['processAlive'] and not data['possibleSlot']:
                     data['proxies'] = [row for row in data['proxies'] if row['configured']]

@@ -51,7 +51,7 @@ const SessionView = (() => {
     const expected = row.mode==='checking' ? stages.findIndex(stage=>stage.id===nextPhase) : -1;
     if(row.mode==='possible_slots') return {state:'found', title:'Possible appointment recorded',
       detail:fresh&&row.browserAlive?'Browser preserved for your review':'Review the recorded result; live browser status is unavailable', confirmed:-1, expected:-1};
-    if(!fresh) return {state:'unavailable', title:context.disconnected?'Connection lost':context.stale?'Report is stale':'Monitor stopped',
+    if(!fresh) return {state:'unavailable', title:context.disconnected?'Connection lost':context.pausedByUser?'Monitor stopped':context.stale?'Report is stale':'Monitor stopped',
       detail:'Live progress is unavailable. Previous results are preserved.', confirmed:-1, expected:-1};
     if(row.mode==='checking'&&row.preparingAt) return {state:'checking', title:expected>=0?`Preparing ${stages[expected].page}`:'Preparing appointment menu',
       detail:confirmed>=0?`Last confirmed: ${stages[confirmed].page}. Slot check waits for its scheduled turn.`:'Opening the official forms before the scheduled slot check', confirmed, expected, provinceSkipped};
