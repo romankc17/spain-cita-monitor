@@ -46,7 +46,7 @@ legend { font-size: 16px; font-weight: 650; padding: 0; margin-bottom: 10px; }
 .office-field span { font-weight: 400; color: var(--muted); margin-left: 6px; }
 .field-note, .form-actions, .session-details div { display: flex; gap: 12px; align-items: center; }
 .field-note, .session-details div { justify-content: space-between; }
-.field-note { align-items: start; font-size: 14px; margin-top: 6px; }
+.field-note { justify-content: end; font-size: 14px; margin-top: 6px; }
 #office-count { white-space: nowrap; }
 .form-actions { margin-top: 24px; flex-wrap: wrap; }
 .form-actions button, .button-link { min-height: 44px; font-size: 15px; }
@@ -59,16 +59,15 @@ legend { font-size: 16px; font-weight: 650; padding: 0; margin-bottom: 10px; }
 .session-details dt { color: var(--muted); }
 .session-details dd { text-align: right; overflow-wrap: anywhere; }
 .button-link, .full-width { display: flex; justify-content: center; align-items: center; gap: 8px; width: 100%; text-decoration: none; }
-.button-link { margin-top: 14px; }
-.booking-steps { margin-top: 22px; }
-.booking-steps summary { padding: 18px 24px; font-weight: 600; }
-.booking-steps ol { margin: 0 24px; padding-left: 20px; }
+.booking-assistance { display: grid; gap: 14px; }
+.booking-steps summary { padding: 16px 20px; font-weight: 600; }
+.booking-steps ol { margin: 0 20px 16px; padding-left: 20px; color: var(--muted); font-size: 15px; }
 .booking-steps li { padding: 6px 0; }
-.booking-steps li span { display: block; color: var(--muted); font-size: 15px; }
-.booking-steps p { padding: 14px 24px 24px; }
+.booking-steps strong { color: var(--ink); font-weight: 600; }
+.booking-assistance:has(.ready) { grid-column: 1; grid-row: 1; }
+.booking-layout:has(.ready) { grid-template-columns: minmax(310px, 1fr) minmax(0, 1.55fr); }
 @media (max-width: 900px) {
-  .booking-layout { grid-template-columns: minmax(0, 1fr); }
-  .booking-session:has(.ready) { grid-row: 1; }
+  .booking-layout, .booking-layout:has(.ready) { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 560px) {
   .panel-heading, #booking-form, .session-body, .booking-steps summary { padding: 18px 16px; }

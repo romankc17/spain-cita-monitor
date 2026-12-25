@@ -9,33 +9,45 @@ function renderSession() {
   const winner=monitor?.proxies.find(row=>row.mode==='possible_slots');
   const fresh=online&&monitor&&!monitor.stale;
   const available=fresh&&monitor.possibleSlot&&monitor.processAlive&&winner?.browserAlive;
+  const evidence=online&&monitor?.possibleSlot?monitor.bookingEvidence:null;
+  const guide = byId('finish-guide')
+  if (monitor?.possibleSlot && !guide.dataset.detected) {
+    guide.open = true
+    guide.dataset.detected = 'true'
+  } else if (!monitor?.possibleSlot) {
+    delete guide.dataset.detected
+  }
   byId('open-session').disabled=!available||opening;
-  byId('session-status').textContent=!online?'Connection unavailable':monitor.possibleSlot?'Possible appointment detected':
+  const status = !online?'Connection unavailable':monitor.possibleSlot?'Review required':
     !monitor.processAlive||monitor.pausedByUser?'Monitor stopped':!fresh?'Waiting for a fresh report':'Monitor running';
+  if (byId('session-status').textContent !== status) byId('session-status').textContent = status
   if (monitor) byId('storage-info').textContent=monitor.preferencesShared?'Shared across your connected computers.':'Saved on this computer.';
   byId('open-session').hidden=!monitor?.possibleSlot;
   document.querySelector('.session-details').hidden=!monitor?.possibleSlot;
   byId('session-status').classList.toggle('ready',!!available);
-  byId('session-description').textContent=!online?'The dashboard is offline.':monitor.possibleSlot?
-    (available?'Review the available times in the preserved browser.':'Check the preserved Chrome window for the saved result.'):
-    !monitor.processAlive||monitor.pausedByUser?'Start the monitor to check availability, or book directly on ICP.':
-    !fresh?'Waiting for the next monitor report.':'No appointment has been found yet.';
-  const evidence=online&&monitor?.possibleSlot?monitor.bookingEvidence:null;
-  if(evidence) {
-    const details=[evidence.summary];
-    if(evidence.dates.length)details.push(`Offered dates: ${evidence.dates.join(', ')}.`);
-    if(evidence.times.length)details.push(`Offered times in Spain: ${evidence.times.join(', ')}.`);
-    if(!available)details.push('The preserved browser could not be verified.');
-    if(monitor.slotAlert?.state==='queued')details.push('Email delivery is queued.');
-    if(monitor.slotAlert?.state==='sent')details.push('Email was sent.');
-    byId('session-description').textContent=details.join(' ');
+  let description = !online ? 'The dashboard is offline.' :
+    !monitor.processAlive || monitor.pausedByUser ? 'Start the monitor to check availability, or check directly on ICP.' :
+    !fresh ? 'Waiting for the next monitor report.' : 'Watching for appointments without Cl@ve.'
+  if (online && monitor.possibleSlot) {
+    const details = []
+    if (evidence?.stage === 'office_selection_available') {
+      details.push('ICP offered an office selection. Choose an office to see whether dates are available.')
+    } else {
+      details.push(evidence?.summary || 'The monitor found a possible appointment.')
+    }
+    if (evidence?.dates.length) details.push('Dates shown: ' + evidence.dates.join(', ') + '.')
+    if (evidence?.times.length) details.push('Times shown in Spain: ' + evidence.times.join(', ') + '.')
+    details.push('No appointment has been booked.')
+    if (!available) details.push('Check the original Chrome window on the computer that found the result.')
+    description = details.join(' ')
   }
+  byId('session-description').textContent = description
   byId('session-city').textContent=winner?.province||'—';
   byId('session-port').textContent=winner?.id||'—';
   const detected=evidence?.observedAt?evidence.observedAt*1000:winner?.lastCheck;
   byId('session-time').textContent=detected?new Date(detected).toLocaleString([], {hour12:false,timeZone:'Europe/Madrid',timeZoneName:'short'}):'—';
-  byId('official-link').hidden=!!monitor?.possibleSlot;
   document.querySelector('.manual-start').hidden=!!monitor?.possibleSlot;
+  byId('check-guide').hidden=!!monitor?.possibleSlot;
 }
 async function poll() {
   try {const response=await fetch('/api/status',{cache:'no-store',signal:AbortSignal.timeout(5000)});if(!response.ok)throw Error();monitor=await response.json();online=true;}
