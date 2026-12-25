@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 from cita_monitor import SESSION_TAG_PREFIX, SUPPORT_ID_PATTERN, load_proxies, proxy_tags
 from monitor_settings import (LOCATION_MODES, MIN_CHECK_INTERVAL_SECONDS, SESSION_PROXY_HOSTS, browser_request_path, countdown_not_before, disabled_marker, read_location,
                               quarantine_reset_path, request_quarantine_reset, reset_countdowns, set_proxies_disabled, set_proxy_disabled, write_location)
-from booking_preferences import read_preferences, write_preferences
+from booking_preferences import prepare_once, read_booking, write_preferences
 from shared_database import SharedDatabase
 from monitor_alerts import alert_status, check_alerts, public_evidence, read_json
 
@@ -603,6 +603,8 @@ def snapshot(runtime, source=None, configured=None, categories=None):
             'targetGap': number(source.get('targetPoolGapSeconds')),
             'completed': sum(row['checks'] for row in rows), 'successfulProxies': sum(row['checks'] > 0 for row in rows),
             'possibleSlot': bool(source.get('possibleSlotProxy')),
+            'bookingStage': winner.get('bookingStage') if isinstance(winner, dict) and
+                winner.get('bookingStage') in ('office', 'contact', 'offer', 'selected', 'manual') else None,
             'bookingEvidence': public_evidence(winner.get('bookingEvidence')) if isinstance(winner, dict) else None,
             'notLoadedCount': sum(not row['loaded'] for row in rows),
             'proxies': sorted(rows, key=lambda row: row['id']), 'events': events[:500],
@@ -1207,12 +1209,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 length = int(self.headers.get('Content-Length', '0'))
                 if not 0 < length <= 2048:
                     raise ValueError('Invalid preference size.')
+                data = json.loads(self.rfile.read(length))
+                armed = isinstance(data, dict) and set(data) == {'preferences', 'contact'}
                 with self.server.control.lock:
-                    preferences = write_preferences(self.server.runtime, json.loads(self.rfile.read(length)),
-                                                    shared_database=self.server.shared_database)
-                self.json_reply(200, {'preferences': preferences, 'message': 'Preferences saved. Review them when booking on ICP.'})
+                    if armed:
+                        preferences = prepare_once(self.server.shared_database, data['preferences'], data['contact'])
+                    else:
+                        preferences = write_preferences(self.server.runtime, data, shared_database=self.server.shared_database)
+                self.json_reply(200, {'preferences': preferences, 'armed': armed, 'message': 'Preferences saved.'})
             except (ValueError, TypeError):
-                self.json_reply(400, {'message': 'Check the city, date/time ranges, and office preferences (240 characters maximum).'})
+                self.json_reply(400, {'message': 'Check the city, date and time ranges, office names and booking contact details.'})
             except OSError:
                 self.json_reply(503, {'message': 'Could not save preferences. Please try again.'})
             return
@@ -1281,8 +1287,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                       'scope': 'Up to 200 events from retained monitor, manual-check and management logs.'})
                 return
             elif path == '/api/booking':
-                preferences = read_preferences(self.server.runtime, shared_database=self.server.shared_database)
-                body = json.dumps({'preferences': preferences}).encode()
+                preferences, armed = read_booking(self.server.runtime, shared_database=self.server.shared_database)
+                body = json.dumps({'preferences': preferences, 'armed': armed}).encode()
                 content_type = 'application/json'
             elif path == '/api/status':
                 control = self.server.control

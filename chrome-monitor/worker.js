@@ -71,7 +71,7 @@ async function save(value) {
     const health = await fetch(`${BRIDGE}/health`, {headers, signal: AbortSignal.timeout(3000)});
     if (!health.ok) throw new Error("Runner unavailable");
     const {token} = await health.json();
-    const status = Object.fromEntries(["running", "pendingAt", "preparingAt", "kind", "checks", "lastCheck", "message", "failures", "retryAt", "emailError", "phase", "province", "warmUntil", "resetAppliedAt", "browserOpenedAt", "renderedEvidence", "staticResourceFilter"]
+    const status = Object.fromEntries(["running", "pendingAt", "preparingAt", "kind", "checks", "lastCheck", "message", "failures", "retryAt", "emailError", "phase", "province", "warmUntil", "resetAppliedAt", "browserOpenedAt", "renderedEvidence", "staticResourceFilter", "bookingStage"]
       .filter(key => value[key] !== undefined).map(key => [key, value[key]]));
     status.nextCheckAt = value.running ? (await chrome.alarms.get(CHECK))?.scheduledTime || null : null;
     const response = await fetch(`${BRIDGE}/status`, {method: "POST", headers: {...headers,
@@ -199,6 +199,7 @@ async function runnerPermission(path, body = {}) {
     body: JSON.stringify(body), signal: AbortSignal.timeout(RUNNER.sharedDatabase && path === "turn" ? 12000 : 3000)});
   if (!response.ok) throw new Error("Check scheduling unavailable");
   const permission = await response.json();
+  if (path === "booking-step") return permission;
   if (permission.granted !== true && (permission.granted !== false || !Number.isFinite(permission.retryAt))) {
     throw new Error("Invalid check schedule");
   }
@@ -350,6 +351,37 @@ async function refresh() {
   // POST result pages require a native resubmission prompt; restart through normal forms.
   await chrome.tabs.update(current.tabId, {url: ROOT});
 }
+async function bookingStep(current, sender, {step, documentToken}) {
+  if (!RUNNER?.sharedDatabase || RUNNER.inspectionOnly || current.running ||
+      current.kind !== "possible_slots" || current.tabId !== sender.tab?.id ||
+      sender.frameId !== 0 || !sender.documentId || !sender.url || current.province !== PROVINCE) return {};
+  const url = new URL(sender.url);
+  const root = PROVINCE === "Madrid" ? "/icpplustiem/" : "/icpplustieb/";
+  const path = url.pathname.split(";")[0];
+  const initial = current.documentId === sender.documentId && !current.bookingStage;
+  const valid = initial
+    ? path === root + "acCitar" && ["office", "offer"].includes(step)
+    : (step === "contact" && current.bookingStage === "office" && path === root + "acVerFormulario") ||
+      (step === "offer" && current.bookingStage === "contact" && path === root + "acOfertarCita");
+  if (url.origin !== "https://icp.administracionelectronica.gob.es" || !valid || url.search || url.hash) return {};
+  try {
+    if (!initial) {
+      const active = await chrome.tabs.sendMessage(current.tabId, {type: "current-document"}, {frameId: 0});
+      if (!active?.documentToken || active.documentToken !== documentToken) return {};
+    }
+    const plan = await runnerPermission("booking-step", {step, lastCheck: current.lastCheck, province: PROVINCE});
+    if (!plan || !Object.keys(plan).length) {
+      if (!initial) await save({...current, bookingStage: "manual"});
+      return {};
+    }
+    await save({...current, bookingStage: step, documentId: sender.documentId});
+    return {booking: plan};
+  } catch {
+    await save({...current, bookingStage: "manual"});
+    return {};
+  }
+}
+
 async function command(message, sender) {
   if (message.type === "state") return {...await state(), province: PROVINCE, runner: !!RUNNER};
   if (message.type === "start") {
@@ -377,7 +409,7 @@ async function command(message, sender) {
   }
   if (message.type === "stop") {
     await clearAlarms();
-    await save({...await state(), running: false, pendingAt: null, preparingAt: null, warmUntil: null,
+    await save({...await state(), bookingStage: undefined, running: false, pendingAt: null, preparingAt: null, warmUntil: null,
       parkedMenu: false, kind: "stopped", message: "Stopped."});
     await chrome.action.setBadgeText({text: ""});
     return await state();
@@ -401,6 +433,19 @@ async function command(message, sender) {
       await save({...current, parkedMenu: true, warmUntil: current.lastCheck + MENU_LIFETIME,
         ...(PREPARE_AHEAD ? {phase: "menu", message: "Appointment menu ready; waiting for the scheduled slot check."} : {})});
       if (PREPARE_AHEAD) await waitForTurn(Date.now() + 1000);
+    }
+    return {};
+  }
+  if (message.type === "booking-step") {
+    const current = await state();
+    if (!current.bookingStage || sender.documentId === current.documentId) return {};
+    return bookingStep(current, sender, message);
+  }
+  if (message.type === "booking-outcome") {
+    const current = await state();
+    if (current.kind === "possible_slots" && current.bookingStage && sender.frameId === 0 &&
+        sender.tab?.id === current.tabId && sender.documentId === current.documentId) {
+      await save({...current, bookingStage: message.selected && current.bookingStage === "offer" ? "selected" : "manual"});
     }
     return {};
   }
@@ -494,7 +539,10 @@ async function command(message, sender) {
         if (PREPARE_AHEAD) await save({...await state(), warmUntil: null});
       }
     }
-    if (message.kind === "possible_slots") await pause(`Possible appointment found. ${PROVINCE}: open the ICP tab now; nothing has been booked.`, "possible_slots");
+    if (message.kind === "possible_slots") {
+      await pause(`Possible appointment found. ${PROVINCE}: open the ICP tab now; nothing has been booked.`, "possible_slots");
+      if (message.bookingStep) return bookingStep(await state(), sender, {step: message.bookingStep});
+    }
     else if (PREPARE_AHEAD) await refresh();
     return {};
   }

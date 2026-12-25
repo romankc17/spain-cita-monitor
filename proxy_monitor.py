@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 
 from cita_monitor import SUPPORT_ID_PATTERN, load_proxies, lock_owner_alive, proxy_tags
 from api_monitor import ApiCheckBridge, ApiCheckError
+from booking_preferences import take_preparation
 from notification_bridge import AlertHandler, applicant_for_form, make_server
 from proxy_relay import AuthenticatedProxyRelay
 from proxy_ownership import ProxyInUse, ProxyOwnership
@@ -32,7 +33,7 @@ from monitor_settings import (MIN_CHECK_INTERVAL_SECONDS, SESSION_PROXY_HOSTS, a
 ROOT = Path(__file__).resolve().parent
 STATUS_FIELDS = {"running", "pendingAt", "preparingAt", "kind", "checks", "lastCheck", "message",
                  "failures", "retryAt", "emailError", "phase", "nextCheckAt", "province", "warmUntil", "resetAppliedAt", "browserOpenedAt",
-                 "renderedEvidence", "staticResourceFilter"}
+                 "renderedEvidence", "staticResourceFilter", "bookingStage"}
 KINDS = {"checking", "attention", "possible_slots", "no_slots", "clave_only", "stopped"}
 PHASES = {None, 'province', 'procedure', 'information', 'identity', 'menu', 'result'}
 MAX_PARALLEL_FLOWS = 5
@@ -350,7 +351,7 @@ def browser_binary(explicit=None):
 class StatusHandler(AlertHandler):
     def do_POST(self):
         api_route = self.path in {'/api-attempt', '/api-native', '/api-result', '/api-state'}
-        if self.path not in {'/status', '/turn', '/prepare'} and not api_route:
+        if self.path not in {'/status', '/turn', '/prepare', '/booking-step'} and not api_route:
             return super().do_POST()
         if not self.authorized_origin() or not secrets.compare_digest(
                 self.headers.get('Authorization', ''), f'Bearer {self.server.token}'):
@@ -361,6 +362,16 @@ class StatusHandler(AlertHandler):
             if not 0 < length <= (4 * 1024 * 1024 if self.path in {'/api-native', '/api-result'} else 2048):
                 raise ValueError
             status = json.loads(self.rfile.read(length))
+            if self.path == '/booking-step':
+                if (not isinstance(status, dict) or set(status) != {'step', 'lastCheck', 'province'}
+                        or status['step'] not in ('office', 'contact', 'offer')
+                        or status['province'] not in ('Madrid', 'Barcelona')):
+                    raise ValueError
+                try:
+                    self.reply(200, self.server.booking_step(**status))
+                except OSError:
+                    self.reply(503, {'error': 'Booking preparation unavailable'})
+                return
             if api_route:
                 api_check = getattr(self.server, 'api_check', None)
                 if api_check is None:
@@ -410,6 +421,9 @@ class StatusHandler(AlertHandler):
             if 'staticResourceFilter' in status and type(status['staticResourceFilter']) is not bool:
                 raise ValueError
             if status.get('phase') not in PHASES:
+                raise ValueError
+            if 'bookingStage' in status and (status['bookingStage'] not in ('office', 'contact', 'offer', 'selected', 'manual')
+                                             or status['kind'] != 'possible_slots'):
                 raise ValueError
             if 'province' in status and status['province'] not in {'Madrid', 'Barcelona'}:
                 raise ValueError
@@ -1050,6 +1064,32 @@ class BrowserSession:
                                  'startedAt': round(time.time() * 1000), 'filtered': filtered}
         return {**result, 'filterStaticResources': filtered}
 
+    def booking_step(self, step, lastCheck, province):
+        """Keep contact details in this winning bridge only, for one forward pass."""
+        with self.controller.lock:
+            status = self.controller.statuses.get(self.tag, {})
+            if (self.inspection_runtime is not None or self.controller.found_proxy != self.tag
+                    or status.get('kind') != 'possible_slots' or status.get('running') is not False
+                    or status.get('lastCheck') != lastCheck or status.get('province') != province
+                    or type(lastCheck) is not int or not 0 <= time.time() * 1000 - lastCheck < 120000):
+                return {}
+            if self.booking_plan is None:
+                if step not in ('office', 'offer'):
+                    return {}
+                plan = take_preparation(self.controller.shared_database, self.controller.applicant, province)
+                if not plan:
+                    return {}
+                self.booking_plan = plan
+            elif step != self.booking_next:
+                return {}
+            self.booking_next = {'office': 'contact', 'contact': 'offer', 'offer': None}[step]
+            if step == 'contact':
+                return {key: self.booking_plan.pop(key) for key in ('phone', 'email')}
+            preferences = {key: value for key, value in self.booking_plan.items() if key not in ('phone', 'email')}
+            if step == 'offer':
+                self.booking_plan.clear()
+            return preferences
+
     def report_status(self, status):
         self.controller.report(self.tag, status)
         sample = self.bandwidth_sample
@@ -1099,6 +1139,8 @@ class BrowserSession:
                                   applicant_file=ROOT / 'applicants.json' if self.controller.shared_database is None else None)
         self.server.RequestHandlerClass = StatusHandler
         self.server.report_status = self.report_status
+        self.booking_plan = self.booking_next = None
+        self.server.booking_step = self.booking_step
         self.server.site_pause_until = self.controller.site_pause_until
         self.server.countdown_reset = lambda: read_countdown_reset(self.controller.directory)
         self.server.requested_check = lambda: self.controller.requested_check(self.tag, self.interval)
@@ -1143,7 +1185,7 @@ class BrowserSession:
             manifest['permissions'] = list(dict.fromkeys([*manifest['permissions'], 'debugger', 'cookies']))
         manifest['host_permissions'] = ['https://icp.administracionelectronica.gob.es/*', f'{address}/*']
         (extension / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
-        for name in ('classify.js', 'content.js', 'worker.js', 'api-check.js', 'popup.js', 'popup.html', 'popup.css', 'icon.png'):
+        for name in ('classify.js', 'booking.js', 'content.js', 'worker.js', 'api-check.js', 'popup.js', 'popup.html', 'popup.css', 'icon.png'):
             shutil.copyfile(ROOT / 'chrome-monitor' / name, extension / name)
         classifier = (ROOT / 'chrome-monitor/classify.js').read_text()
         worker = (ROOT / 'chrome-monitor/worker.js').read_text().removeprefix('importScripts("classify.js");\n')

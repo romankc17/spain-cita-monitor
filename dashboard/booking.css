@@ -64,6 +64,11 @@ legend { font-size: 16px; font-weight: 650; padding: 0; margin-bottom: 10px; }
 .booking-steps ol { margin: 0 20px 16px; padding-left: 20px; color: var(--muted); font-size: 15px; }
 .booking-steps li { padding: 6px 0; }
 .booking-steps strong { color: var(--ink); font-weight: 600; }
+#preparation { margin: 0 24px 24px; background: var(--paper); }
+#prepare-form, #armed, #preparation-feedback { padding: 0 20px 18px; }
+#prepare-form p + p, #prepare-form .field-grid + p { margin-top: 12px; }
+#preparation button { margin-top: 16px; white-space: normal; }
+#preparation-feedback { color: var(--red); }
 .booking-assistance:has(.ready) { grid-column: 1; grid-row: 1; }
 .booking-layout:has(.ready) { grid-template-columns: minmax(310px, 1fr) minmax(0, 1.55fr); }
 @media (max-width: 900px) {
@@ -74,5 +79,7 @@ legend { font-size: 16px; font-weight: 650; padding: 0; margin-bottom: 10px; }
   .city-choices { grid-template-columns: 1fr; gap: 8px; }
   .field-grid { gap: 10px; }
   .form-actions button { width: 100%; }
+  #preparation { margin: 0 16px 16px; }
+  #prepare-form .field-grid { grid-template-columns: 1fr; }
   .button-link { white-space: normal; }
 }

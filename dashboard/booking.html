@@ -7,15 +7,33 @@
 <section class="booking-intro"><h1>Booking without Cl@ve</h1><p>Use the NIE route for TIE fingerprints. You choose and confirm the appointment on ICP.</p></section>
 <div class="booking-layout">
 <section class="booking-form-panel" aria-labelledby="preferences-title">
-<div class="panel-heading"><h2 id="preferences-title">Appointment preferences</h2><p id="storage-info">For your TIE fingerprint appointment.</p><p>Use these preferences when choosing a slot. The monitor checks all offices and times.</p></div>
+<div class="panel-heading"><h2 id="preferences-title">Appointment preferences</h2><p id="storage-info">For your TIE fingerprint appointment.</p><p>Automatic preparation uses these preferences to choose a slot. The monitor checks all offices and times.</p></div>
 <form id="booking-form">
 <fieldset disabled><legend>Where can you attend?</legend><div class="city-choices"><label><input type="radio" name="city" value="either" checked><span>Either city</span></label><label><input type="radio" name="city" value="Madrid"><span>Madrid</span></label><label><input type="radio" name="city" value="Barcelona"><span>Barcelona</span></label></div></fieldset>
 <fieldset disabled><legend>When can you attend?</legend><p class="field-help">Leave any field blank for flexibility. Times are in Spain.</p><div class="field-grid"><label>Earliest date<input type="date" name="dateFrom" id="dateFrom"></label><label>Latest date<input type="date" name="dateTo" id="dateTo"></label><label>From time<input type="time" name="timeFrom" id="timeFrom"></label><label>Until time<input type="time" name="timeTo" id="timeTo"></label></div></fieldset>
-<label class="office-field">Office preferences <span>Optional</span><textarea disabled name="offices" id="offices" rows="3" maxlength="240" placeholder="Preferred offices or areas"></textarea></label>
+<label class="office-field">Office preferences <span>Optional</span><textarea disabled name="offices" id="offices" rows="3" maxlength="240" placeholder="One office name per line, in order of preference"></textarea></label>
 <div class="field-note"><span id="office-count">0 / 240</span></div>
 <div class="form-actions"><button type="submit" class="primary" id="save-preferences" disabled>Save preferences</button><span id="save-state" role="status">Loading preferences…</span></div>
 <p id="form-feedback" role="alert" hidden></p>
 </form>
+<details id="preparation" class="booking-steps" hidden>
+  <summary>Prepare the next slot automatically</summary>
+  <form id="prepare-form" autocomplete="off">
+    <p>One computer can use this setup once. It will choose a matching office, send the contact details to ICP and select the earliest matching time. Leave offices blank to accept the first offered office.</p>
+    <p>You complete any CAPTCHA, verification and final confirmation in the original tab.</p>
+    <div class="field-grid">
+      <label>Spanish mobile number<input name="phone" type="tel" required maxlength="18" placeholder="9 digits" autocomplete="off"></label>
+      <label>Booking email<input name="email" type="email" required maxlength="254" autocomplete="off"></label>
+    </div>
+    <p>Contact details are saved in Supabase until used or turned off.</p>
+    <button type="submit" class="primary" id="arm" disabled>Save and prepare once</button>
+  </form>
+  <div id="armed" hidden>
+    <p>Ready for one opportunity. Saving new preferences turns off preparation.</p>
+    <button type="button" id="disarm">Turn off preparation</button>
+  </div>
+  <p id="preparation-feedback" role="status" hidden></p>
+</details>
 </section>
 <div class="booking-assistance">
 <section class="booking-session" aria-labelledby="session-title"><div class="panel-heading"><span class="session-status" id="session-status" role="status">Connecting to monitor</span><h2 id="session-title">Appointment availability</h2><p id="session-description">Reading the latest monitor report…</p></div>
@@ -35,7 +53,7 @@
   <summary>Book an available appointment</summary>
   <ol>
     <li><strong>Continue in the same ICP tab.</strong> Verify the applicant and procedure. Choose an office, enter your phone number, then enter and repeat your email address when prompted.</li>
-    <li><strong>Select a date and time.</strong> Check the office address and Spain time. Complete any CAPTCHA or verification yourself and follow the timer shown by ICP.</li>
+    <li><strong>Review the selected time.</strong> Check the office address and Spain time. Complete any CAPTCHA or verification yourself and follow the timer shown by ICP.</li>
     <li><strong>Confirm on ICP.</strong> Review the details and accept the reservation. Look for <strong>Cita confirmada</strong> and save the <strong>N.º de justificante</strong> and confirmation PDF or email.</li>
   </ol>
 </details>

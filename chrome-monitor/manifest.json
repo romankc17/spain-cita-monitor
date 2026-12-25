@@ -9,7 +9,7 @@
   "action": {"default_popup": "popup.html"},
   "content_scripts": [{
     "matches": ["https://icp.administracionelectronica.gob.es/icpplus/*", "https://icp.administracionelectronica.gob.es/icpplustieb/*", "https://icp.administracionelectronica.gob.es/icpplustiem/*"],
-    "js": ["classify.js", "content.js"],
+    "js": ["classify.js", "booking.js", "content.js"],
     "run_at": "document_idle"
   }]
 }

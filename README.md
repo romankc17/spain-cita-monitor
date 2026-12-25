@@ -1,6 +1,14 @@
 # Spain TIE appointment monitor
 
-Checks the Spanish ICP+ site for TIE fingerprint appointments in Barcelona and Madrid. It alerts you when a possible slot appears; it never books or confirms an appointment.
+Checks the Spanish ICP+ site for TIE fingerprint appointments in Barcelona and Madrid. The monitor alerts you when a possible slot appears. You complete verification and confirm the appointment on ICP.
+
+### Prepare one appointment without Cl@ve
+
+On the [Booking page](http://127.0.0.1:8766/booking), set your city and acceptable dates and times. Leave a bound blank for flexibility. Enter one office name per line in preference order, or leave offices blank to use the first offered office.
+
+Expand **Prepare the next slot automatically**, enter the monitored applicant’s Spanish mobile and booking email, and select **Save and prepare once**. This requires the shared Supabase runner and a single applicant. Supabase stores the contact details with the preferences until one runner claims the setup or you turn it off. Saving preferences alone also turns it off. Start the monitor from the dashboard when ready.
+
+The winning tab can advance through recognized office and contact forms, then select the earliest matching offered time. It stops on unfamiliar controls, ambiguous offers, or a verification prompt. Use the original ICP tab on the computer that detected the opportunity to review the selection, complete verification, and confirm. An office offer alone does not guarantee an available time. Preparation is consumed once, even if the form changes or no suitable time is offered. The flow has been tested with simulated forms.
 
 ## Shared monitor
 

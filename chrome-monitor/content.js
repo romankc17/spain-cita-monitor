@@ -160,6 +160,7 @@ async function inspect() {
   const blocked = phase !== "result" && /REQUEST REJECTED|REQUESTED URL WAS REJECTED|INTRUSION PREVENTION/i.test(text);
   if (!blocked && !ready && Date.now() - startedAt < 20000) return;
   const evidence = phase === "result" && ready ? bookingEvidence() : null;
+  const bookingStep = evidence && typeof IcpBooking !== "undefined" ? IcpBooking.stage() : null;
   const kind = blocked ? "blocked" : !ready ? "attention" : phase === "result" ? IcpMonitor.classify({url: location.href, text,
     identityForm: !!document.querySelector("#txtIdCitado"),
     procedureForm: !!document.querySelector(PROCEDURES),
@@ -171,10 +172,14 @@ async function inspect() {
   reported = true;
   try {
     const response = await chrome.runtime.sendMessage({type: "page", phase, kind, documentToken,
-      ...(kind === "possible_slots" ? {bookingEvidence: evidence} : {}),
+      ...(kind === "possible_slots" ? {bookingEvidence: evidence, bookingStep} : {}),
       ...(failureReason ? {reason: failureReason} : {}),
       ...(identifier ? {supportId: identifier} : {})});
     if (response?.error) throw new Error("Monitor step failed");
+    if (response?.booking && bookingStep) {
+      await IcpBooking.prepare(bookingStep, response.booking);
+      return;
+    }
     await act(response || {});
   } catch (error) {
     const reason = ["missing_control", "missing_option", "ambiguous_option", "unexpected_office",
@@ -193,7 +198,20 @@ if (typeof MutationObserver !== "undefined" && document.documentElement) {
   new MutationObserver(queueInspect).observe(document.documentElement, {childList: true, subtree: true,
     attributes: true, attributeFilter: ["disabled", "value", "class", "style", "hidden", "aria-hidden"]});
 }
-setTimeout(inspect, phase === "result" ? 0 : 100);
+if (!phase && /\/(?:acVerFormulario|acOfertarCita)(?:;|$)/.test(location.pathname)) {
+  reported = true;
+  const continueBooking = async () => {
+    const step = IcpBooking.stage();
+    if (!step) return;
+    const response = await chrome.runtime.sendMessage({type: "booking-step", step, documentToken});
+    if (response?.booking) await IcpBooking.prepare(step, response.booking);
+  };
+  const run = () => continueBooking().catch(() => console.warn("Continue booking manually in the ICP tab."));
+  if (document.readyState === "complete") run();
+  else addEventListener("load", run, {once: true});
+} else {
+  setTimeout(inspect, phase === "result" ? 0 : 100);
+}
 if (phase === "result" && document.readyState !== "complete") {
   globalThis.addEventListener?.("load", queueInspect, {once: true});
 }

@@ -3,6 +3,15 @@ const byId = id => document.getElementById(id);
 const form = byId('booking-form');
 let monitor = null, online = false, opening = false, loaded = false, saving = false;
 let savedPreferences = '';
+let armed = false
+const prepareForm = byId('prepare-form')
+const bookingMessages = {
+  office: 'Choosing an office in the original ICP tab.',
+  contact: 'Preparing the contact form in the original ICP tab.',
+  offer: 'Checking the offered times against your preferences.',
+  selected: 'A matching time is selected. Review it, complete verification and confirm on ICP.',
+  manual: 'Automatic preparation stopped. Check the original ICP tab and continue manually.',
+}
 const currentPreferences = () => JSON.stringify(Object.fromEntries(new FormData(form)));
 function feedback(id, message) {byId(id).textContent=message;byId(id).hidden=!message;}
 function renderSession() {
@@ -18,7 +27,8 @@ function renderSession() {
     delete guide.dataset.detected
   }
   byId('open-session').disabled=!available||opening;
-  const status = !online?'Connection unavailable':monitor.possibleSlot?'Review required':
+  const status = !online?'Connection unavailable':monitor.possibleSlot ?
+    (monitor.bookingStage === 'selected' ? 'Ready for review' : 'Review required') :
     !monitor.processAlive||monitor.pausedByUser?'Monitor stopped':!fresh?'Waiting for a fresh report':'Monitor running';
   if (byId('session-status').textContent !== status) byId('session-status').textContent = status
   if (monitor) byId('storage-info').textContent=monitor.preferencesShared?'Shared across your connected computers.':'Saved on this computer.';
@@ -30,14 +40,16 @@ function renderSession() {
     !fresh ? 'Waiting for the next monitor report.' : 'Watching for appointments without Cl@ve.'
   if (online && monitor.possibleSlot) {
     const details = []
-    if (evidence?.stage === 'office_selection_available') {
+    if (bookingMessages[monitor.bookingStage]) {
+      details.push(bookingMessages[monitor.bookingStage])
+    } else if (evidence?.stage === 'office_selection_available') {
       details.push('ICP offered an office selection. Choose an office to see whether dates are available.')
     } else {
       details.push(evidence?.summary || 'The monitor found a possible appointment.')
     }
-    if (evidence?.dates.length) details.push('Dates shown: ' + evidence.dates.join(', ') + '.')
-    if (evidence?.times.length) details.push('Times shown in Spain: ' + evidence.times.join(', ') + '.')
-    details.push('No appointment has been booked.')
+    if (!monitor.bookingStage && evidence?.dates.length) details.push('Dates shown: ' + evidence.dates.join(', ') + '.')
+    if (!monitor.bookingStage && evidence?.times.length) details.push('Times shown in Spain: ' + evidence.times.join(', ') + '.')
+    details.push('Confirm on ICP to finish booking.')
     if (!available) details.push('Check the original Chrome window on the computer that found the result.')
     description = details.join(' ')
   }
@@ -60,7 +72,9 @@ async function loadPreferences() {
   try {
     const response=await fetch('/api/booking',{cache:'no-store',signal:AbortSignal.timeout(5000)});
     if(!response.ok)throw Error();
-    const {preferences}=await response.json();
+    const {preferences, armed: enabled}=await response.json();
+    armed = enabled === true
+    byId('preparation').open = armed
     for(const [name,value] of Object.entries(preferences))if(form.elements.namedItem(name))form.elements.namedItem(name).value=value;
     for (const field of form.querySelectorAll('fieldset, textarea')) field.disabled = false;
     loaded=true;
@@ -72,6 +86,11 @@ async function loadPreferences() {
 function updateForm(){
   byId('office-count').textContent=byId('offices').value.length+' / 240';
   byId('save-preferences').disabled=!loaded||saving||!online||currentPreferences()===savedPreferences;
+  byId('save-preferences').textContent = armed ? 'Save and turn off preparation' : 'Save preferences'
+  byId('preparation').hidden = !monitor?.preferencesShared || !!monitor?.possibleSlot
+  byId('armed').hidden = !armed
+  prepareForm.hidden = armed
+  byId('arm').disabled = byId('disarm').disabled = !loaded || saving || !online || !!monitor?.possibleSlot
 }
 form.addEventListener('input',()=>{
   const changed=currentPreferences()!==savedPreferences;
@@ -80,9 +99,12 @@ form.addEventListener('input',()=>{
   for(const field of form.querySelectorAll('[aria-invalid]'))field.removeAttribute('aria-invalid');
   updateForm();
 });
-form.addEventListener('submit',async event=>{
-  event.preventDefault();if(!loaded||!online||saving)return;
-  const preferences=Object.fromEntries(new FormData(form));
+async function savePreferences(action) {
+  if (!loaded || !online || saving) return
+  const preferences = action === 'disarm' ? JSON.parse(savedPreferences) : Object.fromEntries(new FormData(form))
+  const payload = action === 'arm' ? {preferences, contact: Object.fromEntries(new FormData(prepareForm))} : preferences
+  const feedbackId = action === 'save' ? 'form-feedback' : 'preparation-feedback'
+  feedback(feedbackId, '')
   for(const [start,end,label] of [['dateFrom','dateTo','date'],['timeFrom','timeTo','time']]){
     if(preferences[start]&&preferences[end]&&preferences[start]>preferences[end]){
       byId(end).setAttribute('aria-invalid','true');
@@ -91,21 +113,33 @@ form.addEventListener('submit',async event=>{
       return;
     }
   }
-  saving=true;byId('save-preferences').disabled=true;
+  saving=true;updateForm();
   try {
-    const response=await fetch('/api/booking',{method:'POST',headers:{'Content-Type':'application/json','X-Dashboard-Token':monitor.controlToken},body:JSON.stringify(preferences),signal:AbortSignal.timeout(5000)});
+    const response=await fetch('/api/booking',{method:'POST',headers:{'Content-Type':'application/json','X-Dashboard-Token':monitor.controlToken},body:JSON.stringify(payload),signal:AbortSignal.timeout(10000)});
     const result=await response.json();
     if(response.ok){
-      savedPreferences=JSON.stringify(preferences);
+      savedPreferences=JSON.stringify(result.preferences);
+      armed = result.armed === true
+      prepareForm.reset()
+      feedback('preparation-feedback', '')
       feedback('form-feedback','');
       byId('save-state').textContent=currentPreferences()!==savedPreferences?'Unsaved changes':monitor.preferencesShared?'Saved to Supabase':'Saved on this computer';
     }else{
-      feedback('form-feedback',result.message);
+      feedback(feedbackId,result.message);
       byId('save-state').textContent='Not saved';
     }
-  } catch {feedback('form-feedback','Could not confirm the save. Reload to check saved preferences before retrying.');byId('save-state').textContent='Save not confirmed';}
+  } catch {feedback(feedbackId,'Could not confirm the save. Reload to check saved preferences before retrying.');byId('save-state').textContent='Save not confirmed';}
   finally {saving=false;updateForm();}
-});
+}
+form.addEventListener('submit', event => {
+  event.preventDefault()
+  savePreferences('save')
+})
+prepareForm.addEventListener('submit', event => {
+  event.preventDefault()
+  savePreferences('arm')
+})
+byId('disarm').addEventListener('click', () => savePreferences('disarm'))
 byId('open-session').addEventListener('click',async()=>{
   if(opening||!online||!monitor?.possibleSlot)return;opening=true;renderSession();
   try {
