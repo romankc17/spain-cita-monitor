@@ -13,6 +13,12 @@ minutes. The next eligible turn is a new check. This handles duplicate
 dispatch within the monitor. An external site request can still have an unknown
 outcome if its connection drops.
 
+## Shared appointment pause
+
+A possible slot pauses checks across the shared pool, even when the booking tab closes. The runner holds the scheduler lease until you release the pause from Booking. Only the computer that detected the result can open its original ICP tab. The extension verifies the current tab and document before focusing it.
+
+After reviewing the appointment, use **Release shared pause** to let other running computers continue. The detecting computer keeps its result and browser for review. Update all computers to use the same runner. The existing scheduler supports the pause without a new migration.
+
 ## Configure the computers
 
 The Spain Monitor project

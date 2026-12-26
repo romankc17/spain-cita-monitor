@@ -60,6 +60,8 @@ legend { font-size: 16px; font-weight: 650; padding: 0; margin-bottom: 10px; }
 .session-details dd { text-align: right; overflow-wrap: anywhere; }
 .button-link, .full-width { display: flex; justify-content: center; align-items: center; gap: 8px; width: 100%; text-decoration: none; }
 .booking-assistance { display: grid; gap: 14px; }
+#shared-pause { padding-top: 16px; }
+#release-pause { margin-top: 12px; }
 .booking-steps summary { padding: 16px 20px; font-weight: 600; }
 .booking-steps ol { margin: 0 20px 16px; padding-left: 20px; color: var(--muted); font-size: 15px; }
 .booking-steps li { padding: 6px 0; }

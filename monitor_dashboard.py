@@ -29,6 +29,8 @@ from monitor_alerts import alert_status, check_alerts, public_evidence, read_jso
 ROOT = Path(__file__).resolve().parent
 MODES = {'checking', 'cooldown', 'waiting', 'waiting_for_browser', 'starting', 'stopped', 'possible_slots'}
 PHASES = {'province', 'procedure', 'information', 'identity', 'menu', 'result'}
+BOOKING_STAGES = {'office', 'contact', 'offer', 'selected', 'confirming', 'receipt', 'booked', 'manual'}
+BOOKING_REFERENCE = re.compile(r'(?=[A-Z0-9-]{5,64}\Z)(?=.*[0-9])[A-Z0-9]+(?:-[A-Z0-9]+)*')
 PROXY_CATEGORIES = {
     'decodo': 'Decodo ISP',
     'dataimpulse': 'DataImpulse',
@@ -587,6 +589,9 @@ def snapshot(runtime, source=None, configured=None, categories=None):
     for row in rows:
         row['lastAvailability'] = latest_by_proxy.get(row['id'])
     winner = reported.get(source.get('possibleSlotProxy'), {})
+    checked = number(winner.get('bookingTabCheckedAt')) if isinstance(winner, dict) else None
+    tab_open = bool(checked and 0 <= time.time() * 1000 - checked <= 10000 and
+                    winner.get('browserAlive') is True and winner.get('bookingTabOpen') is True)
     return {'generatedAt': generated, 'serverTime': time.time(), 'stale': stale,
             'running': source.get('running') is True and not stale,
             'province': source.get('province') if source.get('province') in {'Madrid', 'Barcelona'} else 'Madrid',
@@ -603,8 +608,13 @@ def snapshot(runtime, source=None, configured=None, categories=None):
             'targetGap': number(source.get('targetPoolGapSeconds')),
             'completed': sum(row['checks'] for row in rows), 'successfulProxies': sum(row['checks'] > 0 for row in rows),
             'possibleSlot': bool(source.get('possibleSlotProxy')),
+            'bookingTabOpen': tab_open,
+            'sharedPause': source.get('sharedPause') is True,
             'bookingStage': winner.get('bookingStage') if isinstance(winner, dict) and
-                winner.get('bookingStage') in ('office', 'contact', 'offer', 'selected', 'manual') else None,
+                winner.get('bookingStage') in BOOKING_STAGES else None,
+            'bookingReference': winner.get('bookingReference') if isinstance(winner, dict) and
+                isinstance(winner.get('bookingReference'), str)
+                and BOOKING_REFERENCE.fullmatch(winner['bookingReference']) else None,
             'bookingEvidence': public_evidence(winner.get('bookingEvidence')) if isinstance(winner, dict) else None,
             'notLoadedCount': sum(not row['loaded'] for row in rows),
             'proxies': sorted(rows, key=lambda row: row['id']), 'events': events[:500],
@@ -984,21 +994,55 @@ class MonitorControl:
             self.shared_database.change_proxies(tags, enabled=not disabled)
         set_proxies_disabled(self.runtime, tags, disabled)
 
+    def open_booking_tab(self, winner, last_check):
+        path = browser_request_path(self.runtime, winner)
+        path.parent.mkdir(exist_ok=True, mode=0o700)
+        requested = round(time.time() * 1000)
+        temporary = path.with_suffix('.json.tmp')
+        temporary.write_text(json.dumps({'requestedAt': requested, 'bookingCheck': last_check}))
+        temporary.chmod(0o600)
+        temporary.replace(path)
+        try:
+            deadline = time.monotonic() + 6
+            while time.monotonic() < deadline:
+                status = read_json(self.runtime / 'status.json').get(winner, {})
+                if status.get('kind') != 'possible_slots' or status.get('lastCheck') != last_check:
+                    break
+                if (status.get('bookingTabCheckedAt') or 0) >= requested:
+                    if status.get('bookingTabOpen') is not True:
+                        break
+                    if (status.get('browserOpenedAt') or 0) >= requested:
+                        return 'The original ICP booking tab is open and verified.'
+                time.sleep(0.1)
+            raise MonitorUnavailable('The original ICP booking tab could not be verified. Check the winning computer.')
+        finally:
+            path.unlink(missing_ok=True)
+
     def act(self, action, port=None, mode=None):
         with self.lock:
             health = read_health(self.runtime)
-            configured = self.configured()
+            pause = None
+            if self.shared_database is not None:
+                entries, pause = self.shared_database.dashboard_pool()
+                configured = self.configured(entries)
+            else:
+                configured = self.configured()
             state = snapshot(self.runtime, health, configured, read_proxy_categories(self.categories_path))
             pid = self.owned_pid()
+            if action == 'release-slot-pause':
+                if not pause or mode != hashlib.sha256(pause.encode()).hexdigest():
+                    raise MonitorUnavailable('The shared pause changed. Refresh the Booking page.')
+                if not self.shared_database.release_slot_pause(pause):
+                    raise MonitorUnavailable('The shared pause has already changed.')
+                return 'Shared pause released. Other running monitors can resume their checks.'
             if action == 'booking-browser':
                 winner = health.get('possibleSlotProxy')
-                alive = health.get('proxies', {}).get(winner, {}).get('browserAlive') is True
-                generated = number(health.get('generatedAt'))
-                if (not pid or state['stale'] or not state['possibleSlot'] or not alive
-                        or generated is None or time.time() - generated > 60):
-                    raise ValueError('No live preserved booking browser is available.')
-                subprocess.run(['open', '-a', str(self.binary.parents[2])], check=True, timeout=10)
-                return 'Chrome for Testing opened. Continue in the preserved ICP tab; verify the city and office before booking.'
+                check = health.get('proxies', {}).get(winner, {}).get('lastCheck')
+                if not pid or state['stale'] or not state['bookingTabOpen'] or not check:
+                    raise MonitorUnavailable('The original ICP booking tab is unavailable.')
+                return self.open_booking_tab(winner, check)
+            if pause and action in {'start', 'check', 'open-proxy', 'reset-countdowns'}:
+                raise MonitorUnavailable('All computers are paused for a possible appointment. Review Booking first.')
             if state['possibleSlot']:
                 raise ValueError('A possible slot needs review. Keep its browser open; controls are locked.')
             if action == 'reset-countdowns':
@@ -1230,14 +1274,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if not 0 < length <= 128:
                 raise ValueError('Invalid command size.')
             data = json.loads(self.rfile.read(length))
-            actions = {'start', 'stop', 'check', 'open-proxy', 'location', 'booking-browser', 'disable-proxy', 'enable-proxy', 'reset-countdowns', 'reset-quarantine'}
+            actions = {'start', 'stop', 'check', 'open-proxy', 'location', 'booking-browser', 'release-slot-pause', 'disable-proxy', 'enable-proxy', 'reset-countdowns', 'reset-quarantine'}
             if not isinstance(data, dict) or set(data) - {'action', 'port', 'mode'} or data.get('action') not in actions:
                 raise ValueError('Invalid command.')
             if data.get('action') == 'location' and data.get('mode') not in LOCATION_MODES:
                 raise ValueError('Invalid location.')
             if 'port' in data and (not isinstance(data['port'], str) or not re.fullmatch(PROXY_ID_PATTERN, data['port'])):
                 raise ValueError('Invalid proxy port.')
-            message = (self.server.control.act('location', mode=data['mode']) if data['action'] == 'location'
+            message = (self.server.control.act(data['action'], mode=data.get('mode')) if data['action'] in {'location', 'release-slot-pause'}
                        else self.server.control.act(data['action'], data.get('port')))
             self.json_reply(200, {'message': message})
         except MonitorUnavailable as error:
@@ -1293,9 +1337,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
             elif path == '/api/status':
                 control = self.server.control
                 with control.lock:
-                    data = snapshot(self.server.runtime, configured=control.configured(),
+                    entries, pause = self.server.shared_database.dashboard_pool() if self.server.shared_database else (None, None)
+                    data = snapshot(self.server.runtime, configured=control.configured(entries),
                                     categories=read_proxy_categories(control.categories_path))
                     data['categories'] = category_catalog(control.categories_path)
+                    data['sharedPause'] = bool(pause)
+                    data['pauseVersion'] = hashlib.sha256(pause.encode()).hexdigest() if pause else None
+                    if pause:
+                        data['running'] = False
                 data['controlToken'] = self.server.token
                 data['preferencesShared'] = self.server.shared_database is not None
                 data['processAlive'] = self.server.control.owned_pid() is not None

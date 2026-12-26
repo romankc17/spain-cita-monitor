@@ -97,18 +97,102 @@ function appointmentDate(label) {
   if (year < 1 || date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
   return date.toISOString().slice(0, 10);
 }
-function offeredOptions(selector) {
-  return [...document.querySelectorAll(`${selector}:not([disabled]) option[value]:not([disabled])`)].filter(option =>
+function offeredOptions(source) {
+  const nodes = typeof source === "string" ?
+    [...document.querySelectorAll(`${source}:not([disabled]) option[value]:not([disabled])`)] :
+    [...source.querySelectorAll('option[value]:not([disabled])')];
+  return nodes.filter(option =>
     !unavailableByMarkup(option) && !["", "0", "-1"].includes(option.value.trim()) &&
     option.textContent.trim() && !/^(seleccion|select|elija|cualquier)/i.test(option.textContent.trim()));
+}
+function bookingText(text) {
+  return (text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/\s+/g, " ").trim().toUpperCase();
+}
+function bookingSlotFromText(text) {
+  const clean = bookingText(text);
+  const exact = /\bDIA\s*:?\s*(\d{1,2}\/\d{1,2}\/\d{4})\s+HORA\s*:?\s*((?:[01]?\d|2[0-3]):[0-5]\d)\b/.exec(clean);
+  if (exact) {
+    const day = appointmentDate(exact[1]);
+    if (day) return {day, time: exact[2].padStart(5, "0")};
+  }
+  const dates = clean.match(/\b(?:\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{2}-\d{2})\b/g) || [];
+  const times = clean.match(/\b(?:[01]?\d|2[0-3]):[0-5]\d\b/g) || [];
+  if (dates.length !== 1 || times.length !== 1) return null;
+  const day = appointmentDate(dates[0]);
+  return day ? {day, time: times[0].padStart(5, "0")} : null;
+}
+function bookingRadioSlots() {
+  const found = [];
+  for (const radio of document.querySelectorAll('input[type="radio"][name="rdbCita" i]')) {
+    if (!radio || radio.tagName !== "INPUT" || radio.type !== "radio" || radio.disabled || unavailableByMarkup(radio)) continue;
+    const labels = [...(radio.labels || [])].filter(label => !unavailableByMarkup(label));
+    let slot = bookingSlotFromText(labels.map(label => label.innerText || label.textContent || "").join(" "));
+    if (!slot) {
+      let container = radio.parentElement;
+      while (container && container.querySelectorAll('input[type="radio"]').length === 1) {
+        slot = bookingSlotFromText(container.innerText || container.textContent || "");
+        if (slot) break;
+        container = container.parentElement;
+      }
+    }
+    if (slot) found.push(slot);
+  }
+  return found;
+}
+function bookingCalendarSlots() {
+  const found = [];
+  const table = document.querySelector("#VistaMapa_Datatable") || document.querySelector("#CitaMAP_HORAS");
+  if (!table || typeof table.querySelectorAll !== "function" || unavailableByMarkup(table)) return found;
+  const legacyGrid = table.id === "CitaMAP_HORAS";
+  const columns = new Map();
+  for (const header of table.querySelectorAll("thead th")) {
+    if (unavailableByMarkup(header)) continue;
+    const column = [...(header.classList || [])].find(name => /^colFecha\d+$/.test(name));
+    const shown = ((header.textContent || "").match(/\b\d{1,2}\/\d{1,2}\/\d{4}\b/) || [])[0];
+    const day = shown && appointmentDate(shown);
+    if (column && day) {
+      columns.set(column, day);
+      if (legacyGrid && header.colSpan === 1) columns.set(header.cellIndex, day);
+    }
+  }
+  for (const row of table.querySelectorAll("tbody > tr")) {
+    if (unavailableByMarkup(row)) continue;
+    const heading = row.querySelector(":scope > th");
+    const label = heading ? (heading.textContent || "").trim() : "";
+    if (!/^(?:[01]?\d|2[0-3]):[0-5]\d$/.test(label)) continue;
+    const time = label.padStart(5, "0");
+    for (const cell of row.querySelectorAll(":scope > td")) {
+      if (unavailableByMarkup(cell) || cell.getAttribute?.("aria-disabled")?.toLowerCase() === "true") continue;
+      const column = [...(cell.classList || [])].find(name => columns.has(name)) ??
+        (legacyGrid && cell.colSpan === 1 ? cell.cellIndex : null);
+      if (!columns.has(column)) continue;
+      const free = [...cell.querySelectorAll('a, button, [id^="HUECO"]')].filter(link =>
+        !unavailableByMarkup(link) && !link.matches?.(":disabled") &&
+        !link.matches?.('[disabled], [aria-disabled="true"]') &&
+        link.getAttribute?.("disabled") === null &&
+        link.getAttribute?.("aria-disabled")?.toLowerCase() !== "true" &&
+        (bookingText(link.textContent) === "LIBRE" ||
+          (legacyGrid && /^HUECO\d+$/.test(link.id) && !bookingText(link.textContent))));
+      if (free.length) found.push({day: columns.get(column), time, control: free.length === 1 ? free[0] : null});
+    }
+  }
+  return found;
 }
 function bookingEvidence() {
   const labels = selector => offeredOptions(selector).map(option => option.textContent.trim());
   const officeCount = Math.min(50, new Set(labels("#idSede").filter(label => /[A-Za-zÀ-ÿ]/.test(label))).size);
-  const dates = [...new Set(labels("#txtFecha").map(appointmentDate).filter(Boolean))].sort().slice(0, 50);
-  const times = [...new Set(labels("#txtHora").filter(label => /^(?:[01]?\d|2[0-3]):[0-5]\d$/.test(label))
-    .map(label => label.padStart(5, "0")))].sort().slice(0, 50);
-  return officeCount || dates.length || times.length ? {officeCount, dates, times} : null;
+  const dates = new Set(labels("#txtFecha").map(appointmentDate).filter(Boolean));
+  const times = new Set(labels("#txtHora").filter(label => /^(?:[01]?\d|2[0-3]):[0-5]\d$/.test(label))
+    .map(label => label.padStart(5, "0")));
+  for (const slot of [...bookingRadioSlots(), ...bookingCalendarSlots()]) {
+    dates.add(slot.day);
+    times.add(slot.time);
+  }
+  const sortedDates = [...dates].sort().slice(0, 50);
+  const sortedTimes = [...times].sort().slice(0, 50);
+  return officeCount || sortedDates.length || sortedTimes.length
+    ? {officeCount, dates: sortedDates, times: sortedTimes} : null;
 }
 async function act(response) {
   if (phase === "menu" && response.park === true) { menuParked = true; return; }
@@ -145,6 +229,12 @@ async function act(response) {
   if (button) {
     const control = document.querySelector(button);
     if (!control) throw new Error("missing_control");
+    if (phase === "information" && !/\bSIN\s+CL@VE\b/.test(bookingText(control.innerText || control.textContent || control.value))) {
+      throw new Error("missing_option");
+    }
+    if (phase === "menu" && bookingText(control.value || control.innerText || control.textContent) !== "SOLICITAR CITA") {
+      throw new Error("missing_option");
+    }
     control.click();
   }
 }
@@ -198,11 +288,16 @@ if (typeof MutationObserver !== "undefined" && document.documentElement) {
   new MutationObserver(queueInspect).observe(document.documentElement, {childList: true, subtree: true,
     attributes: true, attributeFilter: ["disabled", "value", "class", "style", "hidden", "aria-hidden"]});
 }
-if (!phase && /\/(?:acVerFormulario|acOfertarCita)(?:;|$)/.test(location.pathname)) {
+if (!phase && /\/(?:acVerFormulario|acVerificaSede|acOfertarCita|acVerificarCita|acGrabarCita)(?:;|$)/.test(location.pathname)) {
   reported = true;
   const continueBooking = async () => {
     const step = IcpBooking.stage();
-    if (!step) return;
+    if (!step) {
+      if (/\/(?:acVerificaSede|acVerificarCita|acGrabarCita)(?:;|$)/.test(location.pathname)) {
+        await chrome.runtime.sendMessage({type: "booking-outcome", selected: false, documentToken});
+      }
+      return;
+    }
     const response = await chrome.runtime.sendMessage({type: "booking-step", step, documentToken});
     if (response?.booking) await IcpBooking.prepare(step, response.booking);
   };

@@ -17,6 +17,7 @@ import threading
 import time
 from pathlib import Path
 from urllib.parse import urlparse
+from uuid import uuid4
 
 from cita_monitor import SUPPORT_ID_PATTERN, load_proxies, lock_owner_alive, proxy_tags
 from api_monitor import ApiCheckBridge, ApiCheckError
@@ -33,7 +34,8 @@ from monitor_settings import (MIN_CHECK_INTERVAL_SECONDS, SESSION_PROXY_HOSTS, a
 ROOT = Path(__file__).resolve().parent
 STATUS_FIELDS = {"running", "pendingAt", "preparingAt", "kind", "checks", "lastCheck", "message",
                  "failures", "retryAt", "emailError", "phase", "nextCheckAt", "province", "warmUntil", "resetAppliedAt", "browserOpenedAt",
-                 "renderedEvidence", "staticResourceFilter", "bookingStage"}
+                 "renderedEvidence", "staticResourceFilter", "bookingStage", "bookingReference",
+                 "bookingTabOpen", "bookingTabCheckedAt"}
 KINDS = {"checking", "attention", "possible_slots", "no_slots", "clave_only", "stopped"}
 PHASES = {None, 'province', 'procedure', 'information', 'identity', 'menu', 'result'}
 MAX_PARALLEL_FLOWS = 5
@@ -176,7 +178,7 @@ def write_health(controller, sessions, province, interval, running=True):
             alive = session.process is not None and session.process.poll() is None
             if controller.found_proxy:
                 mode = 'possible_slots' if session.tag == controller.found_proxy else 'stopped'
-            elif not running:
+            elif not running or controller.shared_pause:
                 mode = 'stopped'
             elif (saved.get('quarantineUntil') or 0) > now * 1000:
                 mode = 'cooldown'
@@ -194,10 +196,16 @@ def write_health(controller, sessions, province, interval, running=True):
                 mode = 'waiting'
             rows[session.tag] = {
                 'mode': mode, 'browserAlive': alive, 'checks': saved.get('checks', 0),
+                'bookingTabOpen': bool(alive and mode == 'possible_slots' and live.get('bookingTabOpen') is True),
+                'bookingTabCheckedAt': live.get('bookingTabCheckedAt'),
                 'availabilityTransport': 'direct_api' if getattr(session, 'direct_api', False) is True else 'native_browser',
                 'province': saved.get('province', saved.get('assignedProvince', province)),
                 'lastCheck': saved.get('lastCheck'), 'lastResultOrError': saved.get('message'),
                 **({'bookingEvidence': saved['bookingEvidence']} if mode == 'possible_slots' and 'bookingEvidence' in saved else {}),
+                **({'bookingStage': saved['bookingStage']} if mode == 'possible_slots' and saved.get('bookingStage') in BOOKING_STAGES else {}),
+                **({'bookingReference': saved['bookingReference']} if mode == 'possible_slots'
+                   and isinstance(saved.get('bookingReference'), str)
+                   and BOOKING_REFERENCE.fullmatch(saved['bookingReference']) else {}),
                 'checkEligibleAt': (saved.get('lastAttemptAt') or 0) + max(MIN_CHECK_INTERVAL_SECONDS, interval) * 1000,
                 'phase': live.get('phase') if mode in {'checking', 'waiting'} else None,
                 'pendingAt': live.get('pendingAt') if alive else None,
@@ -209,7 +217,8 @@ def write_health(controller, sessions, province, interval, running=True):
                 'consecutiveCheckFailures': saved.get('consecutiveCheckFailures', 0),
                 'browserEligibleAt': round((now + max(0, session.next_start - time.monotonic())) * 1000) if not alive else None,
             }
-        snapshot = {'generatedAt': now, 'pid': os.getpid(), 'running': running, 'countdownResetSupported': 2,
+        snapshot = {'generatedAt': now, 'pid': os.getpid(), 'running': running and not controller.shared_pause,
+                    'sharedPause': bool(controller.shared_pause), 'countdownResetSupported': 2,
                     'openProxySupported': True,
                     'schedulerMode': 'fair_rotation', 'roundRobinOrder': controller.scheduling_order(),
                     'sitePauseUntil': controller.site_pause_until(),
@@ -364,7 +373,7 @@ class StatusHandler(AlertHandler):
             status = json.loads(self.rfile.read(length))
             if self.path == '/booking-step':
                 if (not isinstance(status, dict) or set(status) != {'step', 'lastCheck', 'province'}
-                        or status['step'] not in ('office', 'contact', 'offer')
+                        or status['step'] not in ('office', 'contact', 'offer', 'confirm', 'receipt')
                         or status['province'] not in ('Madrid', 'Barcelona')):
                     raise ValueError
                 try:
@@ -412,18 +421,25 @@ class StatusHandler(AlertHandler):
                 raise ValueError
             if type(status.get('checks')) is not int or status['checks'] < 0:
                 raise ValueError
-            for key in ('pendingAt', 'preparingAt', 'lastCheck', 'retryAt', 'nextCheckAt', 'warmUntil', 'resetAppliedAt', 'browserOpenedAt'):
+            for key in ('pendingAt', 'preparingAt', 'lastCheck', 'retryAt', 'nextCheckAt', 'warmUntil', 'resetAppliedAt', 'browserOpenedAt', 'bookingTabCheckedAt'):
                 value = status.get(key)
                 if value is not None and (type(value) not in {int, float} or value < 0 or value > 10**16 or not math.isfinite(value)):
                     raise ValueError
             if 'running' in status and type(status['running']) is not bool:
                 raise ValueError
+            if 'bookingTabOpen' in status and (type(status['bookingTabOpen']) is not bool or
+                                               status['kind'] != 'possible_slots'):
+                raise ValueError
             if 'staticResourceFilter' in status and type(status['staticResourceFilter']) is not bool:
                 raise ValueError
             if status.get('phase') not in PHASES:
                 raise ValueError
-            if 'bookingStage' in status and (status['bookingStage'] not in ('office', 'contact', 'offer', 'selected', 'manual')
+            if 'bookingStage' in status and (status['bookingStage'] not in BOOKING_STAGES
                                              or status['kind'] != 'possible_slots'):
+                raise ValueError
+            if 'bookingReference' in status and (status.get('bookingStage') != 'booked'
+                                                 or not isinstance(status['bookingReference'], str)
+                                                 or not BOOKING_REFERENCE.fullmatch(status['bookingReference'])):
                 raise ValueError
             if 'province' in status and status['province'] not in {'Madrid', 'Barcelona'}:
                 raise ValueError
@@ -473,6 +489,10 @@ class Controller:
         self.applicant = applicant_for_form(shared_database.read_applicants()) if shared_database is not None else None
         self.shared_job_keys = {}
         self.shared_claims = {}
+        self.shared_pause = None
+        self.pause_id = None
+        self.pause_pending = False
+        self.next_pause_check = 0
         output = directory / 'status.json'
         try:
             self.saved_statuses = json.loads(output.read_text()) if output.exists() else {}
@@ -494,6 +514,28 @@ class Controller:
             raise ValueError('Saved monitor status is invalid; refusing to discard its cooldowns') from error
         self.found_proxy = next((tag for tag, status in self.saved_statuses.items()
                                  if status.get('kind') == 'possible_slots'), None)
+        if self.found_proxy:
+            self.pause_id = self.saved_statuses[self.found_proxy].get('pauseId')
+
+    def sync_shared_pause(self):
+        if self.shared_database is None:
+            return
+        with self.lock:
+            if time.monotonic() < self.next_pause_check:
+                return
+            self.next_pause_check = time.monotonic() + 5
+            previous = self.shared_pause
+            try:
+                if self.pause_pending:
+                    self.shared_pause = self.shared_database.pause_for_slot(self.pause_id)
+                    self.pause_pending = False
+                else:
+                    self.shared_pause = self.shared_database.slot_pause()
+            except OSError:
+                # Fail closed until the scheduler can be reached again.
+                self.shared_pause = 'unavailable'
+            if previous != self.shared_pause:
+                self.health_dirty = True
 
     def upgrade_quarantines(self):
         """Called only by the runner holding its runtime process lock."""
@@ -550,6 +592,15 @@ class Controller:
             self.statuses[tag] = {**launch, **status, 'updatedAt': now}
             if status.get('kind') == 'possible_slots':
                 self.found_proxy = tag
+                if self.shared_database is not None and not self.pause_id:
+                    self.pause_id = str(uuid4())
+                    self.pause_pending = True
+                    self.next_pause_check = 0
+                    self.sync_shared_pause()
+                if self.pause_id:
+                    self.statuses[tag]['pauseId'] = self.pause_id
+                # A slot supersedes the finite check lease. Never finish it as a negative result.
+                self.shared_claims.pop(tag, None)
             output = self.directory / 'status.json'
             temporary = output.with_suffix('.json.tmp')
             temporary.write_text(json.dumps({**self.saved_statuses, **self.statuses}, indent=2) + '\n')
@@ -846,6 +897,9 @@ class Controller:
     def acquire_preparation(self, tag, interval, gap):
         with self.lock, lock_proxy_settings(self.directory):
             now = round(time.time() * 1000)
+            self.sync_shared_pause()
+            if self.shared_pause:
+                return {'granted': False, 'retryAt': now + 10000}
             site_pause = self.site_pause_until()
             previous = self.saved_statuses.get(tag, {})
             if site_pause > now:
@@ -900,7 +954,7 @@ class Controller:
             due = max(self.pool_due_at(target_gap), last_attempt(previous) + max(MIN_CHECK_INTERVAL_SECONDS, interval) * 1000,
                       previous.get('retryAt') or 0, previous.get('quarantineUntil') or 0,
                       countdown_not_before(self.directory))
-            if (self.found_proxy or tag in self.retiring_tags or previous.get('pendingAt') or previous.get('preparingAt') or
+            if (self.shared_pause or self.found_proxy or tag in self.retiring_tags or previous.get('pendingAt') or previous.get('preparingAt') or
                     disabled_marker(self.directory, tag).exists()):
                 return {'granted': False, 'retryAt': max(due, now + gap * 1000)}
             if (self.prepare_ahead and prepared_province in {'Madrid', 'Barcelona'} and now >= due
@@ -978,13 +1032,20 @@ class Controller:
     def requested_browser(self, tag, request_directory=None):
         with self.lock:
             path = browser_request_path(request_directory or self.directory, tag)
-            if self.found_proxy:
-                return None
             try:
                 request = json.loads(path.read_text())
             except FileNotFoundError:
                 return None
-            requested = request.get('requestedAt') if isinstance(request, dict) else None
+            if not isinstance(request, dict):
+                raise ValueError('Invalid browser request')
+            requested = request.get('requestedAt')
+            if 'bookingCheck' in request:
+                status = self.saved_statuses.get(tag, {})
+                if (self.found_proxy != tag or status.get('bookingTabOpen') is not True
+                        or request['bookingCheck'] != status.get('lastCheck')):
+                    return None
+            elif self.found_proxy:
+                return None
             if type(requested) is not int or not 0 < requested <= 10**16:
                 raise ValueError('Invalid browser request')
             if (self.saved_statuses.get(tag, {}).get('browserOpenedAt') or 0) >= requested:
@@ -1071,7 +1132,10 @@ class BrowserSession:
             if (self.inspection_runtime is not None or self.controller.found_proxy != self.tag
                     or status.get('kind') != 'possible_slots' or status.get('running') is not False
                     or status.get('lastCheck') != lastCheck or status.get('province') != province
-                    or type(lastCheck) is not int or not 0 <= time.time() * 1000 - lastCheck < 120000):
+                    or type(lastCheck) is not int or not 0 <= time.time() * 1000 - lastCheck < 300000):  # ICP's five-minute window
+                return {}
+            if self.controller.shared_database is not None and (
+                    not self.controller.pause_id or self.controller.shared_pause != self.controller.pause_id):
                 return {}
             if self.booking_plan is None:
                 if step not in ('office', 'offer'):
@@ -1080,15 +1144,21 @@ class BrowserSession:
                 if not plan:
                     return {}
                 self.booking_plan = plan
-            elif step != self.booking_next:
+            elif step != self.booking_next and not (step == 'offer' and self.booking_next == 'confirm'):
                 return {}
-            self.booking_next = {'office': 'contact', 'contact': 'offer', 'offer': None}[step]
+            self.booking_next = {'office': 'contact', 'contact': 'offer', 'offer': 'confirm',
+                                 'confirm': 'receipt', 'receipt': None}[step]
             if step == 'contact':
                 return {key: self.booking_plan.pop(key) for key in ('phone', 'email')}
-            preferences = {key: value for key, value in self.booking_plan.items() if key not in ('phone', 'email')}
-            if step == 'offer':
+            if step == 'confirm':
+                return {'confirm': True}
+            if step == 'receipt':
                 self.booking_plan.clear()
-            return preferences
+                return {'receipt': True}
+            if step == 'offer':
+                for key in ('phone', 'email'):
+                    self.booking_plan.pop(key, None)
+            return {key: value for key, value in self.booking_plan.items() if key not in ('phone', 'email')}
 
     def report_status(self, status):
         self.controller.report(self.tag, status)
@@ -1483,6 +1553,7 @@ def run_monitor(*, province, interval, runtime_dir, binary, shared_database, ent
     next_health = 0
     try:
         while True:
+            controller.sync_shared_pause()
             controller.sync_quarantine_resets(sessions)
             controller.sync_countdown_reset(sessions)
             controller.ready_tags = ready_proxy_tags(sessions, controller)
@@ -1491,6 +1562,10 @@ def run_monitor(*, province, interval, runtime_dir, binary, shared_database, ent
             for session in ordered_sessions:
                 if controller.found_proxy:
                     if session.tag != controller.found_proxy:
+                        session.close()
+                    continue
+                if controller.shared_pause:
+                    if session.process:
                         session.close()
                     continue
                 status = controller.statuses.get(session.tag, {})

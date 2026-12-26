@@ -164,14 +164,104 @@ def offered_date(label):
     return None
 
 
+SLOT_EXACT = re.compile(r'\bD[IÍ]A\s*:?\s*(\d{1,2}/\d{1,2}/\d{4})\s+HORA\s*:?\s*((?:[01]?\d|2[0-3]):[0-5]\d)\b')
+SLOT_DATE = re.compile(r'\b(?:\d{1,2}/\d{1,2}/\d{4}|\d{4}-\d{2}-\d{2})\b')
+SLOT_TIME = re.compile(r'\b(?:[01]?\d|2[0-3]):[0-5]\d\b')
+
+
+def slot_from_text(text):
+    clean = normalized(' '.join(text.split()))
+    exact = SLOT_EXACT.search(clean)
+    if exact:
+        day = offered_date(exact.group(1))
+        if day:
+            return day, exact.group(2).zfill(5)
+    dates = SLOT_DATE.findall(clean)
+    times = SLOT_TIME.findall(clean)
+    if len(dates) != 1 or len(times) != 1:
+        return None
+    day = offered_date(dates[0])
+    return (day, times[0].zfill(5)) if day else None
+
+
+def offered_radio_slots(soup):
+    for radio in soup.select('input[type="radio"][name="rdbCita" i]'):
+        if radio.has_attr('disabled'):
+            continue
+        radio_id = radio.get('id')
+        label = soup.find('label', attrs={'for': radio_id}) if radio_id else None
+        label = label or radio.find_parent('label') or radio.parent
+        if label is None or hidden(label) or hidden(radio):
+            continue
+        slot = slot_from_text(label.get_text(' ', strip=True))
+        if slot:
+            yield slot
+
+
+def offered_calendar_slots(soup):
+    for table in soup.select('#VistaMapa_Datatable, #CitaMAP_HORAS'):
+        legacy_grid = table.get('id') == 'CitaMAP_HORAS'
+        columns = {}
+        for header in table.select('thead th'):
+            if hidden(header):
+                continue
+            column = next((name for name in header.get('class', []) if re.fullmatch(r'colFecha\d+', name)), None)
+            shown = re.search(r'\b\d{1,2}/\d{1,2}/\d{4}\b', header.get_text(' ', strip=True))
+            day = offered_date(shown.group(0)) if shown else None
+            if column and day:
+                columns[column] = day
+                if legacy_grid and header.get('colspan', '1') == '1':
+                    columns[len(header.find_previous_siblings(['th', 'td']))] = day
+        if not columns:
+            continue
+        for row in table.select('tbody > tr'):
+            heading = row.find('th', recursive=False)
+            if heading is None:
+                continue
+            label = heading.get_text(' ', strip=True)
+            if not re.fullmatch(r'(?:[01]?\d|2[0-3]):[0-5]\d', label):
+                continue
+            time = label.zfill(5)
+            for cell in row.find_all('td', recursive=False):
+                column = next((name for name in cell.get('class', []) if name in columns), None)
+                if column is None and legacy_grid and cell.get('colspan', '1') == '1':
+                    column = len(cell.find_previous_siblings(['th', 'td']))
+                if column not in columns or hidden(cell) or cell.get('aria-disabled', '').lower() == 'true':
+                    continue
+                free = any(
+                    not hidden(link) and link.get('aria-disabled', '').lower() != 'true'
+                    and (normalized(link.get_text(' ', strip=True)).strip() == 'LIBRE'
+                         or (legacy_grid and re.fullmatch(r'HUECO\d+', link.get('id', ''))
+                             and not link.get_text(' ', strip=True)))
+                    for link in cell.select('a, button, [id^="HUECO"]'))
+                if free:
+                    yield columns[column], time
+
+
+def hidden(element):
+    for node in [element, *element.parents]:
+        style = node.get('style', '')
+        if (node.has_attr('hidden') or node.get('aria-hidden', '').lower() == 'true'
+                or node.has_attr('disabled')
+                or re.search(r'(?:^|;)\s*display\s*:\s*none\b', style, re.I)
+                or re.search(r'(?:^|;)\s*visibility\s*:\s*(?:hidden|collapse)\b', style, re.I)):
+            return True
+    return False
+
+
 def booking_evidence(soup):
     offices = list(dict.fromkeys(label for label in offered_options(soup, 'idSede') if
                    0 < len(label) <= 160 and re.search(r'[A-Za-zÀ-ÿ]', label)
                    and not normalized(label).startswith(('SELECCION', 'SELECT', 'ELIJA', 'CUALQUIER'))
                    and not re.search(r'@|\b[XYZ]\d{7}[A-Z]\b', label, re.I)))[:50]
-    dates = sorted({day for label in offered_options(soup, 'txtFecha') if (day := offered_date(label))})[:50]
-    times = sorted({label.zfill(5) for label in offered_options(soup, 'txtHora')
-                    if re.fullmatch(r'(?:[01]?\d|2[0-3]):[0-5]\d', label)})[:50]
+    dates = {day for label in offered_options(soup, 'txtFecha') if (day := offered_date(label))}
+    times = {label.zfill(5) for label in offered_options(soup, 'txtHora')
+             if re.fullmatch(r'(?:[01]?\d|2[0-3]):[0-5]\d', label)}
+    for day, time in (*offered_radio_slots(soup), *offered_calendar_slots(soup)):
+        dates.add(day)
+        times.add(time)
+    dates = sorted(dates)[:50]
+    times = sorted(times)[:50]
     stage = ('times_available' if times else 'dates_available' if dates else
              'office_selection_available' if offices else 'unknown')
     return {'stage': stage, 'offices': offices, 'dates': dates, 'times': times}

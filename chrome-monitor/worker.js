@@ -61,9 +61,37 @@ async function setStaticResourceFilter(enabled) {
   return false;
 }
 
+let bookingProbe = null;
+async function bookingTabReady(current) {
+  if (current.kind !== "possible_slots" || !Number.isInteger(current.tabId) || !current.documentId ||
+      !current.documentToken || current.province !== PROVINCE) return false;
+  try {
+    const tab = await chrome.tabs.get(current.tabId);
+    if (tab.status !== "complete" || tab.pendingUrl ||
+        !["acCitar", "acVerFormulario", "acVerificaSede", "acOfertarCita", "acVerificarCita", "acGrabarCita"].includes(bookingPath(tab.url))) return false;
+    const page = await chrome.tabs.sendMessage(current.tabId, {type: "current-document"}, {documentId: current.documentId});
+    return page?.documentToken === current.documentToken;
+  } catch { return false; }
+}
+
+function scheduleBookingProbe(value) {
+  if (value.kind !== "possible_slots" || bookingProbe || typeof setTimeout !== "function") return;
+  bookingProbe = setTimeout(() => {
+    bookingProbe = null;
+    serial(async () => {
+      const current = await state();
+      if (current.kind === "possible_slots") await save(current);
+    }).catch(() => console.warn("Could not verify the booking tab."));
+  }, 2000);
+}
+
 async function save(value) {
   const previous = RUNNER ? await state() : {};
   if (RUNNER) value = {...value, browserOpenedAt: Math.max(value.browserOpenedAt || 0, previous.browserOpenedAt || 0)};
+  if (RUNNER && value.kind === "possible_slots") {
+    value = {...value, bookingTabOpen: await bookingTabReady(value), bookingTabCheckedAt: Date.now()};
+    scheduleBookingProbe(value);
+  }
   await chrome.storage.local.set({monitor: value});
   if (!RUNNER) return;
   try {
@@ -71,8 +99,13 @@ async function save(value) {
     const health = await fetch(`${BRIDGE}/health`, {headers, signal: AbortSignal.timeout(3000)});
     if (!health.ok) throw new Error("Runner unavailable");
     const {token} = await health.json();
-    const status = Object.fromEntries(["running", "pendingAt", "preparingAt", "kind", "checks", "lastCheck", "message", "failures", "retryAt", "emailError", "phase", "province", "warmUntil", "resetAppliedAt", "browserOpenedAt", "renderedEvidence", "staticResourceFilter", "bookingStage"]
-      .filter(key => value[key] !== undefined).map(key => [key, value[key]]));
+    const status = Object.fromEntries(["running", "pendingAt", "preparingAt", "kind", "checks", "lastCheck", "message", "failures", "retryAt", "emailError", "phase", "province", "warmUntil", "resetAppliedAt", "browserOpenedAt", "renderedEvidence", "staticResourceFilter", "bookingStage", "bookingReference"]
+      .filter(key => value[key] !== undefined && (key !== "bookingReference" || value.bookingStage === "booked"))
+      .map(key => [key, value[key]]));
+    if (value.kind === "possible_slots") {
+      status.bookingTabOpen = value.bookingTabOpen;
+      status.bookingTabCheckedAt = value.bookingTabCheckedAt;
+    }
     status.nextCheckAt = value.running ? (await chrome.alarms.get(CHECK))?.scheduledTime || null : null;
     const response = await fetch(`${BRIDGE}/status`, {method: "POST", headers: {...headers,
       "Content-Type": "application/json", Authorization: `Bearer ${token}`},
@@ -82,9 +115,12 @@ async function save(value) {
     if (Number.isSafeInteger(openBrowserRequestedAt) && openBrowserRequestedAt > 0 &&
         openBrowserRequestedAt > (value.browserOpenedAt || 0)) {
       try {
-        const tabId = value.tabId ?? (await chrome.tabs.query({active: true, currentWindow: true}))[0]?.id;
+        const booking = value.kind === "possible_slots";
+        if (booking && (!value.bookingTabOpen || !await bookingTabReady(value))) return sitePauseUntil;
+        const tabId = booking ? value.tabId : value.tabId ?? (await chrome.tabs.query({active: true, currentWindow: true}))[0]?.id;
         if (Number.isInteger(tabId)) {
           await revealTab(tabId);
+          if (booking && !await bookingTabReady(value)) return sitePauseUntil;
           value = {...value, browserOpenedAt: Date.now()};
           await chrome.storage.local.set({monitor: value});
         }
@@ -166,7 +202,7 @@ async function pause(message, kind = "attention") {
   await chrome.action.setBadgeText({text: "!"});
   await chrome.action.setBadgeBackgroundColor({color: "#b45309"});
   if (kind === "possible_slots") await restoreStaticResources();
-  if (kind === "possible_slots" && RUNNER?.minimizeOnStart && Number.isInteger(current.tabId)) {
+  if (kind === "possible_slots" && RUNNER?.minimizeOnStart && await bookingTabReady(current)) {
     try { await revealTab(current.tabId); }
     catch { console.warn("ICP runner could not restore the appointment window."); }
   }
@@ -351,30 +387,57 @@ async function refresh() {
   // POST result pages require a native resubmission prompt; restart through normal forms.
   await chrome.tabs.update(current.tabId, {url: ROOT});
 }
+function validBookingSelection(selection) {
+  return selection && typeof selection === "object" && Object.keys(selection).sort().join(",") === "day,time" &&
+    typeof selection.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(selection.day) &&
+    typeof selection.time === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(selection.time);
+}
+
+function validBookingReference(reference) {
+  return typeof reference === "string" && /^(?=[A-Z0-9-]{5,64}$)(?=.*[0-9])[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(reference);
+}
+
+function bookingPath(url) {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    const root = PROVINCE === "Madrid" ? "/icpplustiem/" : "/icpplustieb/";
+    if (parsed.origin !== "https://icp.administracionelectronica.gob.es" || parsed.search || parsed.hash) return null;
+    const path = parsed.pathname.split(";")[0];
+    return path.startsWith(root) ? path.slice(root.length) : null;
+  } catch { return null; }
+}
+
 async function bookingStep(current, sender, {step, documentToken}) {
   if (!RUNNER?.sharedDatabase || RUNNER.inspectionOnly || current.running ||
       current.kind !== "possible_slots" || current.tabId !== sender.tab?.id ||
       sender.frameId !== 0 || !sender.documentId || !sender.url || current.province !== PROVINCE) return {};
-  const url = new URL(sender.url);
-  const root = PROVINCE === "Madrid" ? "/icpplustiem/" : "/icpplustieb/";
-  const path = url.pathname.split(";")[0];
+  const path = bookingPath(sender.url);
   const initial = current.documentId === sender.documentId && !current.bookingStage;
   const valid = initial
-    ? path === root + "acCitar" && ["office", "offer"].includes(step)
-    : (step === "contact" && current.bookingStage === "office" && path === root + "acVerFormulario") ||
-      (step === "offer" && current.bookingStage === "contact" && path === root + "acOfertarCita");
-  if (url.origin !== "https://icp.administracionelectronica.gob.es" || !valid || url.search || url.hash) return {};
+    ? path === "acCitar" && ["office", "offer"].includes(step)
+    : (step === "contact" && current.bookingStage === "office" &&
+        ["acVerFormulario", "acVerificaSede"].includes(path)) ||
+      (step === "offer" && ["contact", "selected"].includes(current.bookingStage) &&
+        ["acCitar", "acOfertarCita", "acVerificarCita"].includes(path)) ||
+      (step === "confirm" && current.bookingStage === "selected" && validBookingSelection(current.bookingSelection) &&
+        path === "acVerificarCita") ||
+      (step === "receipt" && current.bookingStage === "confirming" && path === "acGrabarCita");
+  if (!valid) return {};
   try {
     if (!initial) {
       const active = await chrome.tabs.sendMessage(current.tabId, {type: "current-document"}, {frameId: 0});
       if (!active?.documentToken || active.documentToken !== documentToken) return {};
     }
-    const plan = await runnerPermission("booking-step", {step, lastCheck: current.lastCheck, province: PROVINCE});
+    const permission = await runnerPermission("booking-step", {step, lastCheck: current.lastCheck, province: PROVINCE});
+    const plan = step === "confirm" ? (permission?.confirm === true ? {confirm: true, selected: current.bookingSelection} : null) :
+      step === "receipt" ? (permission?.receipt === true ? {receipt: true} : null) : permission;
     if (!plan || !Object.keys(plan).length) {
       if (!initial) await save({...current, bookingStage: "manual"});
       return {};
     }
-    await save({...current, bookingStage: step, documentId: sender.documentId});
+    await save({...current, bookingStage: step === "confirm" ? "confirming" : step,
+      documentId: sender.documentId, documentToken: initial ? current.documentToken : documentToken});
     return {booking: plan};
   } catch {
     await save({...current, bookingStage: "manual"});
@@ -409,7 +472,7 @@ async function command(message, sender) {
   }
   if (message.type === "stop") {
     await clearAlarms();
-    await save({...await state(), bookingStage: undefined, running: false, pendingAt: null, preparingAt: null, warmUntil: null,
+    await save({...await state(), bookingStage: undefined, bookingSelection: undefined, bookingReference: undefined, running: false, pendingAt: null, preparingAt: null, warmUntil: null,
       parkedMenu: false, kind: "stopped", message: "Stopped."});
     await chrome.action.setBadgeText({text: ""});
     return await state();
@@ -443,9 +506,33 @@ async function command(message, sender) {
   }
   if (message.type === "booking-outcome") {
     const current = await state();
-    if (current.kind === "possible_slots" && current.bookingStage && sender.frameId === 0 &&
-        sender.tab?.id === current.tabId && sender.documentId === current.documentId) {
-      await save({...current, bookingStage: message.selected && current.bookingStage === "offer" ? "selected" : "manual"});
+    if (current.kind !== "possible_slots" || !current.bookingStage || sender.frameId !== 0 ||
+        sender.tab?.id !== current.tabId) return {};
+    if (sender.documentId === current.documentId) {
+      if (current.bookingStage === "offer") {
+        const selection = validBookingSelection(message.selection) ? message.selection : null;
+        await save({...current, bookingStage: message.selected === true && selection ? "selected" : "manual",
+          ...(selection ? {bookingSelection: selection} : {})});
+      } else if (current.bookingStage === "receipt" && message.booked === true) {
+        if (validBookingReference(message.reference)) {
+          await save({...current, bookingStage: "booked", bookingReference: message.reference});
+        } else {
+          await save({...current, bookingStage: "manual"});
+        }
+      } else if (message.booked === false || message.selected === false) {
+        await save({...current, bookingStage: "manual"});
+      }
+      return {};
+    }
+    const path = bookingPath(sender.url);
+    if (message.selected === false &&
+        ["office", "contact", "offer", "selected", "confirming", "receipt"].includes(current.bookingStage) &&
+        ["acVerificaSede", "acVerificarCita", "acGrabarCita"].includes(path)) {
+      const active = await chrome.tabs.sendMessage(current.tabId, {type: "current-document"},
+        {documentId: sender.documentId}).catch(() => null);
+      if (active?.documentToken && active.documentToken === message.documentToken) {
+        await save({...current, bookingStage: "manual", documentId: sender.documentId, documentToken: message.documentToken});
+      }
     }
     return {};
   }
@@ -572,7 +659,12 @@ chrome.alarms.onAlarm.addListener(alarm => {
   }).catch(reportFailure);
 });
 chrome.tabs.onRemoved.addListener(tabId => {
-  serial(async () => { const current = await state(); if (current.running && current.tabId === tabId) await pause("Monitoring paused: the ICP tab was closed."); }).catch(reportFailure);
+  serial(async () => {
+    const current = await state();
+    if (current.tabId !== tabId) return;
+    if (current.kind === "possible_slots") await save({...current, tabId: null});
+    else if (current.running) await pause("Monitoring paused: the ICP tab was closed.");
+  }).catch(reportFailure);
 });
 chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (change.status !== "complete") return;
@@ -604,6 +696,7 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
 chrome.notifications.onClicked.addListener(async () => {
   const current = await state();
   try {
+    if (current.kind === "possible_slots" && !await bookingTabReady(current)) return;
     await revealTab(current.tabId);
   } catch { /* A closed tab is already reported as paused. */ }
 });

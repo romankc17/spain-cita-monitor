@@ -70,6 +70,13 @@ class SharedDatabase:
                 'select tag, url, enabled from spain_monitor.proxies order by position'
             ).fetchall()
 
+    def dashboard_pool(self):
+        with self.connect() as connection:
+            proxies = connection.execute(
+                'select tag, url, enabled from spain_monitor.proxies order by position'
+            ).fetchall()
+            return proxies, self._slot_pause(connection)
+
     def read_applicants(self):
         with self.connect() as connection:
             row = connection.execute('select roster from spain_monitor.applicants where id').fetchone()
@@ -115,6 +122,40 @@ class SharedDatabase:
     def finish(self, token, pause_seconds):
         with self.connect() as connection:
             connection.execute('select spain_monitor.finish(%s, %s)', (token, pause_seconds))
+
+    @staticmethod
+    def _slot_pause(connection):
+        row = connection.execute(
+            "select claim_id from spain_monitor.pool where id and lease_until = 'infinity'"
+        ).fetchone()
+        return str(row[0]) if row else None
+
+    def slot_pause(self):
+        with self.connect() as connection:
+            return self._slot_pause(connection)
+
+    def pause_for_slot(self, pause_id):
+        # A distinct ID prevents a delayed finish() from releasing the pause.
+        # The existing claim function gates all clients on this same row.
+        with self.connect() as connection:
+            row = connection.execute(
+                "update spain_monitor.pool set lease_until = 'infinity', claim_id = %s "
+                "where id and lease_until <> 'infinity' returning claim_id", (pause_id,)
+            ).fetchone()
+            if row:
+                return str(row[0])
+            existing = self._slot_pause(connection)
+            if not existing:
+                raise OSError('Shared pause could not be verified.')
+            return existing
+
+    def release_slot_pause(self, pause_id):
+        with self.connect() as connection:
+            result = connection.execute(
+                "update spain_monitor.pool set claim_id = null, lease_until = '-infinity' "
+                "where id and lease_until = 'infinity' and claim_id = %s", (pause_id,)
+            )
+            return result.rowcount == 1
 
     def read_preferences(self):
         with self.connect() as connection:

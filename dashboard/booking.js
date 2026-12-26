@@ -9,15 +9,18 @@ const bookingMessages = {
   office: 'Choosing an office in the original ICP tab.',
   contact: 'Preparing the contact form in the original ICP tab.',
   offer: 'Choosing the earliest available appointment.',
-  selected: 'An appointment time is selected. Review it, complete verification and confirm on ICP.',
-  manual: 'Automatic preparation stopped. Check the original ICP tab and continue manually.',
+  selected: 'An appointment time is selected. Type the CAPTCHA in the original ICP tab; the form submits automatically.',
+  confirming: 'Confirmation page prepared. Confirming the selected appointment on ICP.',
+  receipt: 'Reading the confirmed appointment reference from ICP.',
+  booked: 'Appointment confirmed on ICP. Save your justificante number and confirmation.',
+  manual: 'Automatic preparation stopped. Check the original ICP tab for a verification code request or a changed form.',
 }
 const currentPreferences = () => JSON.stringify(Object.fromEntries(new FormData(form)));
 function feedback(id, message) {byId(id).textContent=message;byId(id).hidden=!message;}
 function renderSession() {
   const winner=monitor?.proxies.find(row=>row.mode==='possible_slots');
   const fresh=online&&monitor&&!monitor.stale;
-  const available=fresh&&monitor.possibleSlot&&monitor.processAlive&&winner?.browserAlive;
+  const available=fresh&&monitor.possibleSlot&&monitor.processAlive&&monitor.bookingTabOpen;
   const evidence=online&&monitor?.possibleSlot?monitor.bookingEvidence:null;
   const guide = byId('finish-guide')
   if (monitor?.possibleSlot && !guide.dataset.detected) {
@@ -27,15 +30,18 @@ function renderSession() {
     delete guide.dataset.detected
   }
   byId('open-session').disabled=!available||opening;
+  byId('shared-pause').hidden = !monitor?.sharedPause
+  byId('release-pause').disabled = !online || opening || !monitor?.pauseVersion
   const status = !online?'Connection unavailable':monitor.possibleSlot ?
-    (monitor.bookingStage === 'selected' ? 'Ready for review' : 'Review required') :
-    !monitor.processAlive||monitor.pausedByUser?'Monitor stopped':!fresh?'Waiting for a fresh report':'Monitor running';
+    (monitor.bookingStage === 'booked' ? 'Booked' : monitor.bookingStage === 'selected' ? 'Ready for review' : 'Review required') :
+    monitor.sharedPause ? 'Shared pause' : !monitor.processAlive||monitor.pausedByUser?'Monitor stopped':!fresh?'Waiting for a fresh report':'Monitor running';
   if (byId('session-status').textContent !== status) byId('session-status').textContent = status
   if (monitor) byId('storage-info').textContent=monitor.preferencesShared?'Shared across your connected computers.':'Saved on this computer.';
   byId('open-session').hidden=!monitor?.possibleSlot;
   document.querySelector('.session-details').hidden=!monitor?.possibleSlot;
   byId('session-status').classList.toggle('ready',!!available);
   let description = !online ? 'The dashboard is offline.' :
+    monitor.sharedPause ? 'Another computer found a possible appointment. Open Booking on that computer to review its ICP tab.' :
     !monitor.processAlive || monitor.pausedByUser ? 'Start the monitor to check availability, or check directly on ICP.' :
     !fresh ? 'Waiting for the next monitor report.' : 'Watching for appointments without Cl@ve.'
   if (online && monitor.possibleSlot) {
@@ -49,8 +55,9 @@ function renderSession() {
     }
     if (!monitor.bookingStage && evidence?.dates.length) details.push('Dates shown: ' + evidence.dates.join(', ') + '.')
     if (!monitor.bookingStage && evidence?.times.length) details.push('Times shown in Spain: ' + evidence.times.join(', ') + '.')
-    details.push('Confirm on ICP to finish booking.')
-    if (!available) details.push('Check the original Chrome window on the computer that found the result.')
+    if (monitor.bookingStage === 'booked' && monitor.bookingReference) details.push('Justificante: ' + monitor.bookingReference + '.')
+    if (!monitor.bookingStage || monitor.bookingStage === 'manual') details.push('Confirm on ICP to finish booking.')
+    if (!available) details.push('The original ICP tab could not be verified. Check Chrome on this computer.')
     description = details.join(' ')
   }
   byId('session-description').textContent = description
@@ -58,8 +65,8 @@ function renderSession() {
   byId('session-port').textContent=winner?.id||'—';
   const detected=evidence?.observedAt?evidence.observedAt*1000:winner?.lastCheck;
   byId('session-time').textContent=detected?new Date(detected).toLocaleString([], {hour12:false,timeZone:'Europe/Madrid',timeZoneName:'short'}):'—';
-  document.querySelector('.manual-start').hidden=!!monitor?.possibleSlot;
-  byId('check-guide').hidden=!!monitor?.possibleSlot;
+  document.querySelector('.manual-start').hidden=!!(monitor?.possibleSlot || monitor?.sharedPause);
+  byId('check-guide').hidden=!!(monitor?.possibleSlot || monitor?.sharedPause);
 }
 async function poll() {
   try {const response=await fetch('/api/status',{cache:'no-store',signal:AbortSignal.timeout(5000)});if(!response.ok)throw Error();monitor=await response.json();online=true;}
@@ -87,7 +94,7 @@ function updateForm(){
   byId('office-count').textContent=byId('offices').value.length+' / 240';
   byId('save-preferences').disabled=!loaded||saving||!online||currentPreferences()===savedPreferences;
   byId('save-preferences').textContent = armed ? 'Save and turn off preparation' : 'Save preferences'
-  byId('preparation').hidden = !monitor?.preferencesShared || !!monitor?.possibleSlot
+  byId('preparation').hidden = !monitor?.preferencesShared || !!monitor?.possibleSlot || !!monitor?.sharedPause
   byId('armed').hidden = !armed
   prepareForm.hidden = armed
   byId('arm').disabled = byId('disarm').disabled = !loaded || saving || !online || !!monitor?.possibleSlot
@@ -131,12 +138,21 @@ prepareForm.addEventListener('submit', event => {
   savePreferences('arm')
 })
 byId('disarm').addEventListener('click', () => savePreferences('disarm'))
-byId('open-session').addEventListener('click',async()=>{
-  if(opening||!online||!monitor?.possibleSlot)return;opening=true;renderSession();
+async function sessionAction(payload) {
+  if(opening||!online)return;
+  opening=true;renderSession();
   try {
-    const response=await fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json','X-Dashboard-Token':monitor.controlToken},body:JSON.stringify({action:'booking-browser'}),signal:AbortSignal.timeout(12000)});
+    const response=await fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json','X-Dashboard-Token':monitor.controlToken},body:JSON.stringify(payload),signal:AbortSignal.timeout(12000)});
     const result=await response.json();feedback('session-feedback',result.message);
-  } catch {feedback('session-feedback','Could not open the browser. Check the preserved Chrome for Testing window manually.');}
+    if (response.ok && payload.action === 'release-slot-pause') monitor.sharedPause = false
+    if (!response.ok && payload.action === 'booking-browser') monitor.bookingTabOpen = false
+  } catch {feedback('session-feedback','Could not verify the request. Refresh the Booking page to check the current status.');}
   finally {opening=false;renderSession();}
-});
+}
+byId('open-session').addEventListener('click',()=>sessionAction({action:'booking-browser'}))
+byId('release-pause').addEventListener('click',()=>{
+  if (monitor?.pauseVersion && window.confirm('Resume checks on other running computers? The original booking tab will stay open.')) {
+    sessionAction({action:'release-slot-pause',mode:monitor.pauseVersion})
+  }
+})
 poll();loadPreferences();

@@ -6,7 +6,7 @@ let proxyQuery = ''
 let lastInventory = ''
 let lastEvents = ''
 let refreshVersion = 0
-const activeMonitor = () => !!data?.processAlive && !data.pausedByUser && !disconnected
+const activeMonitor = () => !!data?.processAlive && !data.pausedByUser && !data.sharedPause && !disconnected
 const isLive = () => activeMonitor() && data.running && !data.stale
 const shortDate = value => new Date(value).toLocaleDateString('en-GB', {day:'numeric',month:'short',timeZone:'Europe/Madrid'})
 const localTime = value => value ? shortDate(value) + ', ' + time(value) + ' ES' : '—'
@@ -112,7 +112,7 @@ function renderSummary() {
   if (!data) return
   const live = isLive()
   const active = activeMonitor()
-  const status = disconnected ? 'Dashboard offline' : data.possibleSlot ? 'Possible appointment' :
+  const status = disconnected ? 'Dashboard offline' : data.possibleSlot ? 'Possible appointment' : data.sharedPause ? 'Shared pause' :
     !active ? 'Monitor stopped' : data.stale ? 'Report is stale' : live ? 'Monitor running' : 'Monitor starting'
   if ($('connection').textContent !== status) $('connection').textContent = status
   $('connection').classList.toggle('live',live)
@@ -128,7 +128,7 @@ function renderSummary() {
   $('location-help').textContent = locationDirty ? 'Apply to change the next check.' : 'TIE fingerprints · Any office · Without Cl@ve'
   $('run').hidden = data.processAlive || data.possibleSlot
   $('stop').hidden = !data.processAlive || data.possibleSlot
-  $('run').disabled = busy || disconnected || data.processAlive || data.possibleSlot || !data.proxies.some(row=>!row.disabled)
+  $('run').disabled = busy || disconnected || data.processAlive || data.possibleSlot || data.sharedPause || !data.proxies.some(row=>!row.disabled)
   $('stop').disabled = busy || disconnected || !data.processAlive || data.possibleSlot
   $('pause').hidden = !active && !frozenEvents
   $('pause').disabled = false
@@ -157,6 +157,7 @@ function renderSummary() {
   $('check-activity').textContent = live && activity?.lastStartedAt ? 'Last start '+time(activity.lastStartedAt)+' ES' : ''
   const notice = disconnected ? 'Connection lost. Showing the last available data.' :
     data.possibleSlot ? (data.bookingEvidence?.summary || 'A possible appointment is waiting for review.') :
+    data.sharedPause ? 'Another computer found a possible appointment. Checks are paused across the shared pool.' :
     !enabled.length ? 'Enable a proxy in Proxies to start monitoring.' :
     active && data.stale ? 'The monitor is running, but its last report is out of date.' :
     live && data.sitePauseUntil>Date.now() ? 'Checks paused until '+time(data.sitePauseUntil)+' Madrid time.' :
@@ -166,8 +167,8 @@ function renderSummary() {
   if (alert.dataset.message !== notice) {
     alert.dataset.message = notice
     alert.textContent = notice
-    if (data.possibleSlot && !disconnected) {
-      const link = el('a','primary','Review appointment')
+    if ((data.possibleSlot || data.sharedPause) && !disconnected) {
+      const link = el('a','primary',data.possibleSlot ? 'Review appointment' : 'View shared pause')
       link.href = '/booking'
       alert.append(link)
     }
@@ -249,8 +250,8 @@ function renderDetail(){
   $('reset-quarantine').hidden=!quarantined;
   $('reset-quarantine').disabled=busy||disconnected||data.possibleSlot||row.mode==='checking';
   $('check-port').textContent=isLive()&&row.mode==='checking'?'Check in progress':row.queued?'Check queued':'Queue check';
-  $('check-port').disabled=busy||disconnected||data.possibleSlot||row.queued||isLive()&&row.mode==='checking'||row.configured===false;
-  $('open-proxy').disabled=busy||disconnected||data.possibleSlot||row.configured===false;
+  $('check-port').disabled=busy||disconnected||data.possibleSlot||data.sharedPause||row.queued||isLive()&&row.mode==='checking'||row.configured===false;
+  $('open-proxy').disabled=busy||disconnected||data.possibleSlot||data.sharedPause||row.configured===false;
   $('open-proxy-help').textContent=quarantined?'Reset quarantine to clear this proxy’s failure streak.':row.disabled?'Queued checks wait until you enable this proxy.':!activeMonitor()?'Queued checks wait until you start the monitor.':'Queued checks run at the next eligible turn.';
   $('toggle-proxy').textContent=row.disabled?'Enable proxy':'Disable proxy';
   $('toggle-proxy').disabled=busy||disconnected||data.possibleSlot;
@@ -326,7 +327,7 @@ async function loadStatus() {
     disconnected = false
     renderSummary()
     renderLiveSessions()
-    const inventory = JSON.stringify([data.proxies,data.categories,data.processAlive,data.pausedByUser,data.stale,data.running])
+    const inventory = JSON.stringify([data.proxies,data.categories,data.processAlive,data.pausedByUser,data.sharedPause,data.stale,data.running])
     if (inventory !== lastInventory) {
       renderProxies()
       lastInventory = inventory

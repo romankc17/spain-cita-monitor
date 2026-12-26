@@ -4,7 +4,7 @@
 <body>
 <header><a class="brand" href="/"><svg viewBox="0 0 40 40" aria-hidden="true"><rect x="3" y="3" width="34" height="34" rx="10"/><path d="M12 26V15m8 11V11m8 15v-8"/></svg><div><strong>Appointment watch</strong><span>Spain ICP / Fingerprints</span></div></a><nav aria-label="Main navigation"><a href="/">Monitor</a><a href="/proxies">Proxies</a><a href="/booking" aria-current="page">Booking</a></nav></header>
 <main class="booking-main">
-<section class="booking-intro"><h1>Booking without Cl@ve</h1><p>Use the NIE route for TIE fingerprints. You choose and confirm the appointment on ICP.</p></section>
+<section class="booking-intro"><h1>Booking without Cl@ve</h1><p>Use the NIE route for TIE fingerprints. With automatic preparation enabled, enter the CAPTCHA yourself and the monitor confirms the matching appointment.</p></section>
 <div class="booking-layout">
 <section class="booking-form-panel" aria-labelledby="preferences-title">
 <div class="panel-heading"><h2 id="preferences-title">Appointment preferences</h2><p id="storage-info">For your TIE fingerprint appointment.</p><p>Any date and time are acceptable. Automatic preparation picks the earliest available slot at the chosen office.</p></div>
@@ -18,8 +18,8 @@
 <details id="preparation" class="booking-steps" hidden>
   <summary>Prepare the next slot automatically</summary>
   <form id="prepare-form" autocomplete="off">
-    <p>One computer can use this setup once. It will choose a matching office, send the contact details to ICP and select the earliest available appointment. Leave offices blank to accept the first offered office.</p>
-    <p>You complete any CAPTCHA, verification and final confirmation in the original tab.</p>
+    <p>One computer can use this setup once. It will choose a matching office, send the contact details to ICP, select the earliest available appointment, tick the confirmation boxes and confirm it after you complete the CAPTCHA. Leave offices blank to accept the first offered office.</p>
+    <p>Type the CAPTCHA in the original tab. The monitor submits the matching appointment automatically. If ICP asks for an SMS code, complete that step and confirm in the tab.</p>
     <div class="field-grid">
       <label>Spanish mobile number<input name="phone" type="tel" required maxlength="18" placeholder="9 digits" autocomplete="off"></label>
       <label>Booking email<input name="email" type="email" required maxlength="254" autocomplete="off"></label>
@@ -38,6 +38,10 @@
 <section class="booking-session" aria-labelledby="session-title"><div class="panel-heading"><span class="session-status" id="session-status" role="status">Connecting to monitor</span><h2 id="session-title">Appointment availability</h2><p id="session-description">Reading the latest monitor report…</p></div>
 <div class="session-body"><dl class="session-details" hidden><div><dt>Detected city</dt><dd id="session-city">—</dd></div><div><dt>Proxy port</dt><dd id="session-port">—</dd></div><div><dt>Detection time</dt><dd id="session-time">—</dd></div></dl>
 <button id="open-session" class="primary full-width" hidden disabled>Open ICP booking tab</button><p id="session-feedback" role="status" hidden></p>
+<div id="shared-pause" hidden>
+  <p>Checks are paused on all computers. Finish reviewing the appointment before resuming.</p>
+  <button type="button" id="release-pause">Release shared pause</button>
+</div>
 <div class="manual-start"><a id="official-link" class="button-link" href="https://icp.administracionelectronica.gob.es/icpplus/index.html" target="_blank" rel="noopener noreferrer">Open official ICP website <span aria-hidden="true">↗</span></a></div>
 </div></section>
 <details class="booking-steps" id="check-guide">
@@ -52,8 +56,8 @@
   <summary>Book an available appointment</summary>
   <ol>
     <li><strong>Continue in the same ICP tab.</strong> Verify the applicant and procedure. Choose an office, enter your phone number, then enter and repeat your email address when prompted.</li>
-    <li><strong>Review the selected time.</strong> Check the office address and Spain time. Complete any CAPTCHA or verification yourself and follow the timer shown by ICP.</li>
-    <li><strong>Confirm on ICP.</strong> Review the details and accept the reservation. Look for <strong>Cita confirmada</strong> and save the <strong>N.º de justificante</strong> and confirmation PDF or email.</li>
+    <li><strong>Review the selected time.</strong> Check the office address and Spain time. Type the CAPTCHA yourself. The monitor submits the selected time or highlighted calendar slot automatically.</li>
+    <li><strong>Wait for confirmation.</strong> The extension ticks the confirmation boxes and selects <strong>Confirmar</strong>. Look for <strong>Cita confirmada</strong>; the <strong>N.º de justificante</strong> appears on this page and in the original tab. Save the confirmation PDF or email.</li>
   </ol>
 </details>
 </div>

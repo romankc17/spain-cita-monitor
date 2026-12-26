@@ -42,7 +42,7 @@ const statusFilters = {
 }
 const statusButtons = document.querySelectorAll('[data-status]')
 const canEdit = () => !!data && !busy && !offline && !data.possibleSlot
-const canQueue = row => canEdit() && !row.queued && mode(row) !== 'checking'
+const canQueue = row => canEdit() && !data.sharedPause && !row.queued && mode(row) !== 'checking'
 const checkLabel = row => row.queued ? 'Queued' : mode(row) === 'checking' ? 'Checking' : 'Queue check'
 
 function matches() {
@@ -105,7 +105,7 @@ function selectionControls(list = matches(), shown = visibleRows(list)) {
   $('manage-categories').disabled = $('add-proxy').disabled = !canEdit()
 }
 function renderSummary(){if(!data)return;const live=data.running&&data.processAlive&&!offline&&!data.stale&&!data.pausedByUser;
- $('connection').textContent=offline?'Dashboard offline':data.pausedByUser||!data.processAlive?'Monitor stopped':data.stale?'Report is stale':live?'Monitor running':'Monitor stopped';$('connection').classList.toggle('live',live);
+ $('connection').textContent=offline?'Dashboard offline':data.sharedPause?'Shared pause':data.pausedByUser||!data.processAlive?'Monitor stopped':data.stale?'Report is stale':live?'Monitor running':'Monitor stopped';$('connection').classList.toggle('live',live);
  for (const button of statusButtons) {
    const status = button.dataset.status
    const count = data.proxies.filter(statusFilters[status]).length
@@ -114,6 +114,7 @@ function renderSummary(){if(!data)return;const live=data.running&&data.processAl
  $('updated').textContent=data.generatedAt?'Last report: '+date(data.generatedAt*1000):'No monitor report yet'
  const notice=data.possibleSlot?'A possible slot needs review. Proxy changes are locked to preserve its browser.':
   offline?'Cannot reach the dashboard. Changes are unavailable until it reconnects.':
+  data.sharedPause?'Checks are paused across computers. Open Booking to review the pause.':
   data.pausedByUser||!data.processAlive?'':
   live&&data.sitePauseUntil>Date.now()?`ICP rejected access. All new checks are paused until ${date(data.sitePauseUntil)} (${nepalDate(data.sitePauseUntil)} Kathmandu).`:
   data.notLoadedCount?data.notLoadedCount+' configured proxies need a monitor restart before they can join checks.':
@@ -244,7 +245,7 @@ function renderDetail() {
  $('toggle').textContent=row.disabled?'Enable proxy':'Disable proxy';$('toggle').disabled=busy||offline||data.possibleSlot;
  $('delete-proxy').disabled=$('edit-credentials').disabled=busy||offline||data.possibleSlot||!row.configured;
  $('check').textContent=checkLabel(row);$('check').disabled=!canQueue(row);
- $('open').disabled=busy||offline||data.possibleSlot||!row.configured;
+ $('open').disabled=busy||offline||data.possibleSlot||data.sharedPause||!row.configured;
  const quarantined=row.quarantineUntil>Date.now();$('reset-quarantine').hidden=!quarantined;$('reset-quarantine').disabled=busy||offline||data.possibleSlot||mode(row)==='checking';
  $('action-help').textContent = quarantined ? 'Resetting quarantine clears the failure streak. Normal scheduling still applies.' :
    row.disabled ? 'Queued checks wait until you enable this proxy.' :

@@ -53,7 +53,7 @@ def public_evidence(value):
 
 
 def watchdog_issue(runtime, health, alive, now, monitor_started_at):
-    if (runtime / 'dashboard-paused.json').exists() or health.get('possibleSlotProxy'):
+    if (runtime / 'dashboard-paused.json').exists() or health.get('possibleSlotProxy') or health.get('sharedPause'):
         return None
     if not monitor_started_at or now - monitor_started_at < 120:
         return None
