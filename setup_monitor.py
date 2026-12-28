@@ -25,6 +25,12 @@ def install_dependencies():
         subprocess.run([sys.executable, '-m', 'venv', str(VENV)], check=True)
     if Path(sys.prefix).resolve() != VENV.resolve():
         os.execv(python, [str(python), str(__file__), *sys.argv[1:]])
+    try:
+        subprocess.run([sys.executable, '-m', 'pip', 'install', '--help'], check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.CalledProcessError):
+        subprocess.run([sys._base_executable, '-m', 'venv', '--clear', str(VENV)], check=True)
+        os.execv(python, [str(python), str(__file__), *sys.argv[1:]])
     subprocess.run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check',
                     '--quiet', '-r', str(ROOT / 'requirements.txt')], check=True)
 

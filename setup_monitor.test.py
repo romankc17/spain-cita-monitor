@@ -1,9 +1,34 @@
 import contextlib
 import io
+import subprocess
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import setup_monitor
+
+
+class DependencySetupTest(unittest.TestCase):
+    def test_recreates_venv_when_pip_is_broken(self):
+        with patch.object(setup_monitor, 'FROZEN', False), \
+                patch.object(setup_monitor, 'VENV', setup_monitor.Path('/test-venv')), \
+                patch.object(setup_monitor.sys, 'prefix', '/test-venv'), \
+                patch.object(setup_monitor.Path, 'exists', return_value=True), \
+                patch.object(setup_monitor.subprocess, 'run', side_effect=[
+                    subprocess.CalledProcessError(1, 'pip install --help'), None,
+                ]) as run, \
+                patch.object(setup_monitor.os, 'execv', side_effect=SystemExit) as execv:
+            with self.assertRaises(SystemExit):
+                setup_monitor.install_dependencies()
+
+        self.assertEqual(run.call_args_list, [
+            call([setup_monitor.sys.executable, '-m', 'pip', 'install', '--help'], check=True,
+                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+            call([setup_monitor.sys._base_executable, '-m', 'venv', '--clear', '/test-venv'], check=True),
+        ])
+        execv.assert_called_once_with(
+            setup_monitor.Path('/test-venv/bin/python'),
+            ['/test-venv/bin/python', str(setup_monitor.Path(setup_monitor.__file__)), *setup_monitor.sys.argv[1:]],
+        )
 
 
 class LinuxLibraryCheckTest(unittest.TestCase):
