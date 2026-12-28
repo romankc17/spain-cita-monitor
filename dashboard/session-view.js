@@ -26,6 +26,15 @@ const SessionView = (() => {
   }
   function poolNotice(data, now = Date.now()) {
     if (!data.running || !data.processAlive || data.stale || data.possibleSlot) return '';
+    if (data.sitePauseUntil > now) {
+      const restriction = data.events.find(event => event.kind === 'error' &&
+        ['Site rate limit (429)', 'Site rejected the request'].includes(event.title));
+      const reason = restriction?.title === 'Site rate limit (429)' ? 'ICP rate limit (429)' :
+        restriction ? 'ICP rejected a request' : 'ICP cooldown';
+      const until = new Date(data.sitePauseUntil);
+      const clock = timeZone => until.toLocaleTimeString('en-GB', {timeZone, hour12:false});
+      return `${reason}. Checks resume after ${clock('Asia/Kathmandu')} Nepal time (${clock('Europe/Madrid')} Spain time). Current availability is unknown.`;
+    }
     const enabled = data.proxies.filter(row => !row.disabled);
     if (!enabled.length) return 'All proxies are disabled. No new checks can start.';
     const loaded = enabled.filter(row => row.loaded !== false);

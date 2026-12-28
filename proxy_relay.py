@@ -21,6 +21,33 @@ class _ProxyServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
     block_on_close = False
 
+    def __init__(self, address, handler):
+        self.lock = threading.Lock()
+        self.connections = set()
+        super().__init__(address, handler)
+
+    def process_request(self, request, client_address):
+        with self.lock:
+            self.connections.add(request)
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request):
+        with self.lock:
+            self.connections.discard(request)
+        super().shutdown_request(request)
+
+    def switch(self, relay):
+        # A browser can reuse CONNECT tunnels across navigations. Retire every
+        # old socket before the next form is allowed to use the new endpoint.
+        with self.lock:
+            self.relay.stopping.set()
+            for connection in self.connections:
+                try:
+                    connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            self.relay = relay
+
 
 class _Tunnel(socketserver.BaseRequestHandler):
     def handle(self):
@@ -138,7 +165,7 @@ class _Tunnel(socketserver.BaseRequestHandler):
 
 class AuthenticatedProxyRelay:
     def __init__(self, proxy, *, log_tag=None, state_path=None, on_rotate=None, log_background_hosts=False,
-                 blocked_hosts=()):
+                 blocked_hosts=(), replace=None):
         parsed = urlparse(proxy)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is None:
             raise ValueError("The Chrome authentication relay requires an authenticated HTTP(S) proxy")
@@ -173,6 +200,10 @@ class AuthenticatedProxyRelay:
                 logging.getLogger(__name__).warning('[%s] Ignoring invalid saved proxy session state', self.log_tag)
         self._set_authorization()
         self.stopping = threading.Event()
+        if replace is not None:
+            self.server, self.thread, self.url = replace.server, replace.thread, replace.url
+            self.server.switch(self)
+            return
         self.server = _ProxyServer(("127.0.0.1", 0), _Tunnel)
         self.server.relay = self
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"

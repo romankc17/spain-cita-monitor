@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Settings · Appointment watch</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/booking.css">
+  <link rel="stylesheet" href="/settings.css">
+  <script defer src="/settings.js"></script>
+</head>
+<body>
+<header><a class="brand" href="/"><svg viewBox="0 0 40 40" aria-hidden="true"><rect x="3" y="3" width="34" height="34" rx="10"/><path d="M12 26V15m8 11V11m8 15v-8"/></svg><div><strong>Appointment watch</strong><span>Spain ICP / Fingerprints</span></div></a><nav aria-label="Main navigation"><a href="/">Monitor</a><a href="/proxies">Proxies</a><a href="/clients">Clients</a><a href="/booking">Booking</a><a href="/settings" aria-current="page">Settings</a></nav></header>
+<main class="booking-main">
+  <section class="booking-intro">
+    <h1>Settings</h1>
+    <p>Set the parallel Chrome workers and check gap, and choose the Gmail account that sends appointment alerts and the address that receives them.</p>
+  </section>
+  <div class="settings-layout">
+    <section class="booking-form-panel" aria-labelledby="schedule-title">
+      <div class="panel-heading">
+        <h2 id="schedule-title">Monitor scheduling</h2>
+        <p id="schedule-status">Loading scheduling settings…</p>
+      </div>
+      <form id="schedule-form" autocomplete="off">
+        <fieldset disabled>
+          <div class="field-grid">
+            <label>Parallel Chrome workers
+              <input name="workers" type="number" required min="1" max="8" step="1" inputmode="numeric">
+            </label>
+            <label>Gap between checks (seconds)
+              <input name="gapSeconds" type="number" required min="5" max="300" step="1" inputmode="numeric">
+            </label>
+          </div>
+          <p class="settings-help">Each worker keeps its own fresh Chrome and pre-loads the official forms up to the appointment menu. When a turn comes, it submits the slot check. More workers keep prepared menus ready while others finish. The gap is the minimum number of seconds between successful slot checks. The worker count applies after a monitor restart; the gap applies immediately.</p>
+          <div class="form-actions">
+            <button type="submit" class="primary" id="save-schedule" disabled>Save scheduling</button>
+            <span id="schedule-state" role="status"></span>
+          </div>
+          <p id="schedule-feedback" role="status" hidden></p>
+        </fieldset>
+      </form>
+    </section>
+    <section class="booking-form-panel" aria-labelledby="email-title">
+      <div class="panel-heading">
+        <h2 id="email-title">Email alerts</h2>
+        <p id="email-status">Loading email settings…</p>
+      </div>
+      <form id="email-form" autocomplete="off">
+        <fieldset disabled>
+          <div class="field-grid">
+            <label class="wide">Gmail sender account
+              <input name="sender" type="email" required maxlength="254" placeholder="yourname@gmail.com" autocomplete="off">
+            </label>
+            <label class="wide">Recipient email
+              <input name="recipient" type="email" required maxlength="254" placeholder="alerts@example.com" autocomplete="off">
+            </label>
+            <label class="wide">Gmail app password
+              <input name="password" type="password" maxlength="128" autocomplete="new-password" placeholder="16-character Google app password">
+            </label>
+          </div>
+          <p class="settings-help">Gmail requires an app password, not your normal Google password. Turn on 2-Step Verification, then create one under Google Account → Security → App passwords. The password is stored only in this private file: <code>smtp.json</code>.</p>
+          <div class="form-actions">
+            <button type="submit" class="primary" id="save-email" disabled>Save email settings</button>
+            <button type="button" id="test-email" disabled>Send test email</button>
+            <span id="save-state" role="status"></span>
+          </div>
+          <p id="email-feedback" role="status" hidden></p>
+        </fieldset>
+      </form>
+    </section>
+    <section class="booking-form-panel" aria-labelledby="guide-title">
+      <div class="panel-heading">
+        <h2 id="guide-title">How alerts are sent</h2>
+      </div>
+      <div class="settings-guide">
+        <p>The monitor sends an email only when it finds a possible appointment.</p>
+        <p>Save the settings, then use <strong>Send test email</strong> to confirm Gmail accepts the sender account and app password.</p>
+      </div>
+    </section>
+  </div>
+</main>
+</body>
+</html>

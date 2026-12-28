@@ -11,6 +11,7 @@ const bookingMessages = {
   offer: 'Choosing the earliest available appointment.',
   selected: 'An appointment time is selected. Type the CAPTCHA in the original ICP tab; the form submits automatically.',
   confirming: 'Confirmation page prepared. Confirming the selected appointment on ICP.',
+  sms: 'SMS verification code needed. Enter the code from the SMS here or let your SMS webhook deliver it.',
   receipt: 'Reading the confirmed appointment reference from ICP.',
   booked: 'Appointment confirmed on ICP. Save your justificante number and confirmation.',
   manual: 'Automatic preparation stopped. Check the original ICP tab for a verification code request or a changed form.',
@@ -33,12 +34,14 @@ function renderSession() {
   byId('shared-pause').hidden = !monitor?.sharedPause
   byId('release-pause').disabled = !online || opening || !monitor?.pauseVersion
   const status = !online?'Connection unavailable':monitor.possibleSlot ?
-    (monitor.bookingStage === 'booked' ? 'Booked' : monitor.bookingStage === 'selected' ? 'Ready for review' : 'Review required') :
+    (monitor.bookingStage === 'booked' ? 'Booked' : monitor.bookingStage === 'sms' ? 'SMS code needed' :
+      monitor.bookingStage === 'selected' ? 'Ready for review' : 'Review required') :
     monitor.sharedPause ? 'Shared pause' : !monitor.processAlive||monitor.pausedByUser?'Monitor stopped':!fresh?'Waiting for a fresh report':'Monitor running';
   if (byId('session-status').textContent !== status) byId('session-status').textContent = status
   if (monitor) byId('storage-info').textContent=monitor.preferencesShared?'Shared across your connected computers.':'Saved on this computer.';
   byId('open-session').hidden=!monitor?.possibleSlot;
   document.querySelector('.session-details').hidden=!monitor?.possibleSlot;
+  byId('sms-form').hidden = monitor?.bookingStage !== 'sms';
   byId('session-status').classList.toggle('ready',!!available);
   let description = !online ? 'The dashboard is offline.' :
     monitor.sharedPause ? 'Another computer found a possible appointment. Open Booking on that computer to review its ICP tab.' :
@@ -121,7 +124,7 @@ async function savePreferences(action) {
       prepareForm.reset()
       feedback('preparation-feedback', '')
       feedback('form-feedback','');
-      byId('save-state').textContent=currentPreferences()!==savedPreferences?'Unsaved changes':monitor.preferencesShared?'Saved to Supabase':'Saved on this computer';
+      byId('save-state').textContent=currentPreferences()!==savedPreferences?'Unsaved changes':monitor.preferencesShared?'Saved in the local database':'Saved on this computer';
     }else{
       feedback(feedbackId,result.message);
       byId('save-state').textContent='Not saved';
@@ -149,6 +152,25 @@ async function sessionAction(payload) {
   } catch {feedback('session-feedback','Could not verify the request. Refresh the Booking page to check the current status.');}
   finally {opening=false;renderSession();}
 }
+byId('sms-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const code = byId('sms-code').value.trim();
+  feedback('sms-feedback', '');
+  if (!/^[A-Za-z0-9]{4,12}$/.test(code)) {
+    feedback('sms-feedback', 'Enter the 4–12 character code from the SMS.');
+    return;
+  }
+  try {
+    const response = await fetch('/api/sms-code',{method:'POST',headers:{'Content-Type':'application/json','X-Dashboard-Token':monitor.controlToken},body:JSON.stringify({code}),signal:AbortSignal.timeout(10000)});
+    const result = await response.json();
+    if (response.ok) {
+      byId('sms-code').value = '';
+      feedback('sms-feedback', result.message || 'SMS code sent to the original ICP tab.');
+    } else {
+      feedback('sms-feedback', result.message || 'Could not save the SMS code.');
+    }
+  } catch {feedback('sms-feedback', 'Could not send the SMS code. Try again.');}
+})
 byId('open-session').addEventListener('click',()=>sessionAction({action:'booking-browser'}))
 byId('release-pause').addEventListener('click',()=>{
   if (monitor?.pauseVersion && window.confirm('Resume checks on other running computers? The original booking tab will stay open.')) {

@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Spain · Appointment watch</title><link rel="stylesheet" href="/style.css"><script defer src="/session-view.js"></script><script defer src="/app.js"></script></head>
 <body>
-<header><a class="brand" href="/"><svg viewBox="0 0 40 40" aria-hidden="true"><rect x="3" y="3" width="34" height="34" rx="10"/><path d="M12 26V15m8 11V11m8 15v-8"/></svg><div><strong>Appointment watch</strong><span>Spain ICP / Fingerprints</span></div></a><nav aria-label="Main navigation"><a href="/" aria-current="page">Monitor</a><a href="/proxies">Proxies</a><a href="/booking">Booking</a></nav></header>
+<header><a class="brand" href="/"><svg viewBox="0 0 40 40" aria-hidden="true"><rect x="3" y="3" width="34" height="34" rx="10"/><path d="M12 26V15m8 11V11m8 15v-8"/></svg><div><strong>Appointment watch</strong><span>Spain ICP / Fingerprints</span></div></a><nav aria-label="Main navigation"><a href="/" aria-current="page">Monitor</a><a href="/proxies">Proxies</a><a href="/clients">Clients</a><a href="/booking">Booking</a><a href="/settings">Settings</a></nav></header>
 <main class="monitor-main">
   <section class="overview" aria-label="Monitor controls">
     <div class="overview-heading">
@@ -13,7 +13,7 @@
         <details class="schedule">
           <summary>Schedule</summary>
           <div class="schedule-panel">
-            <strong><span id="gap">30</span>s between starts · <span id="interval">30</span>s per proxy</strong>
+            <strong><span id="gap">30</span>s <span id="gap-label">minimum between starts</span> · <span id="interval">30</span> <span id="interval-label">s per proxy</span></strong>
             <small id="pool-turn"></small><small id="transport-mode"></small><small id="transport-help"></small>
             <button id="reset-countdowns" type="button" disabled>Reset round</button>
             <small id="reset-help"></small>
@@ -36,7 +36,7 @@
     <div id="feedback" class="feedback" role="status" hidden></div>
     <section class="metrics" aria-label="Monitor summary">
       <div class="latest-result">
-        <span>Latest result</span>
+        <span>Last confirmed result</span>
         <strong id="latest-result">—</strong>
         <small id="latest-time"></small>
       </div>
@@ -93,7 +93,7 @@
         <span id="check-activity"></span>
       </div>
       <div id="events" class="events" tabindex="0" aria-label="Monitor event log"></div>
-      <div class="activity-foot"><span id="updated">Waiting for a monitor report</span><span>Spain (ES) · Nepal (NP)</span></div>
+      <div class="activity-foot"><span id="updated">Waiting for a monitor report</span><span>Nepal (NP) · Spain (ES)</span></div>
     </section>
   </div>
 </main>
@@ -120,6 +120,7 @@
       <div><dt>Worker last reported</dt><dd id="detail-report"></dd></div>
     </dl>
     <div class="drawer-actions">
+      <button id="run-single" class="primary" type="button" hidden>Start this proxy only</button>
       <button id="check-port" class="primary" type="button">Queue check</button>
       <button id="open-proxy" type="button">Open browser</button>
       <button id="reset-quarantine" type="button" hidden>Reset quarantine</button>

@@ -1,20 +1,23 @@
-"""Install and start the Spain Monitor on macOS or Linux."""
+"""Open the Spain Monitor dashboard on macOS or Linux."""
 
 import argparse
 import getpass
+import http.client
 import json
 import os
 import platform
-import re
 import subprocess
 import sys
 import tempfile
+import webbrowser
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parent
 VENV = ROOT / '.venv'
 CERTIFICATE = 'supabase/prod-ca-2021.crt'
+POOLER = 'aws-0-eu-west-1.pooler.supabase.com'
+LOGIN = 'spain_runner.hsipgvswvoexgszjaowo'
 
 
 def install_dependencies():
@@ -28,58 +31,13 @@ def install_dependencies():
 
 
 def connect(settings):
-    from monitor_settings import MONITOR_CONFIG
-    from shared_database import CONFIG, SharedDatabase
+    from shared_database import open_database
 
-    url = settings.get('database_url')
-    prompted = False
-    if url is None and CONFIG.is_file():
-        CONFIG.chmod(0o600)
-        url = CONFIG.read_text().strip()
-    if url is None:
-        if not sys.stdin.isatty():
-            raise SystemExit('Set database_url in monitor.config.json or provide .spain-database-url.')
-        url = getpass.getpass('Paste the Spain Monitor database URL (hidden): ').strip()
-        prompted = True
-
-    try:
-        parsed = urlsplit(url)
-        options = parse_qs(parsed.query)
-        valid = (parsed.scheme == 'postgresql' and re.fullmatch(r'aws-[0-9]+-[a-z0-9-]+[.]pooler[.]supabase[.]com', parsed.hostname or '') and parsed.port == 5432
-                 and re.fullmatch(r'spain_runner[.][a-z0-9]{20}', parsed.username or '') and parsed.password and parsed.path == '/postgres'
-                 and options == {'sslmode': ['verify-full'], 'sslrootcert': [CERTIFICATE]})
-    except ValueError:
-        valid = False
-    if not valid:
-        raise SystemExit('Use the full restricted Spain Monitor database URL.')
-    if not (ROOT / CERTIFICATE).is_file():
-        raise SystemExit(f'Missing {CERTIFICATE}. Restore it from the setup archive.')
-    database = SharedDatabase(url)
+    database = open_database(settings)
     database.check()
-    if prompted:
-        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
-            pending = Path(directory) / MONITOR_CONFIG.name
-            pending.write_text(json.dumps({**settings, 'database_url': url}, indent=2) + '\n')
-            pending.chmod(0o600)
-            pending.replace(MONITOR_CONFIG)
-    # Use the verified file even if the shell has a different database URL.
     os.environ.pop('SPAIN_DATABASE_URL', None)
-    print('Connected to Spain Monitor on Supabase.', flush=True)
+    print('Connected to the local Spain Monitor database.', flush=True)
     return database
-
-
-def configure_inputs(province, runtime, database):
-    from monitor_settings import read_location
-    location = read_location(runtime, province)
-    proxies = database.read_proxies()
-    if not any(enabled for _, _, enabled in proxies):
-        raise SystemExit('Supabase has no enabled proxies.')
-    for _, proxy, _ in proxies:
-        parsed = urlsplit(proxy)
-        if parsed.scheme not in {'http', 'https'} or not parsed.hostname or not parsed.username:
-            raise SystemExit('Supabase must contain authenticated HTTP(S) proxies.')
-    print(f'Loaded {len(proxies)} proxies from Supabase for {location}.', flush=True)
-    return proxies
 
 
 def install_browser():
@@ -128,15 +86,33 @@ def install_browser():
     return binary
 
 
+def open_existing_dashboard():
+    connection = http.client.HTTPConnection('127.0.0.1', 8766, timeout=2)
+    try:
+        connection.request('GET', '/')
+        response = connection.getresponse()
+        if response.status != 200 or b'Spain \xc2\xb7 Appointment watch' not in response.read(4096):
+            raise SystemExit('Port 8766 is in use by another service.')
+    except ConnectionRefusedError:
+        return False
+    finally:
+        connection.close()
+    print('Dashboard available at http://127.0.0.1:8766')
+    webbrowser.open('http://127.0.0.1:8766')
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--browser', type=Path, help='Use an existing Chrome for Testing or Chromium executable')
-    parser.add_argument('--province', choices=['Madrid', 'Barcelona'])
-    parser.add_argument('--check', action='store_true', help='Set up and verify without starting the monitor')
+    parser.add_argument('--check', action='store_true', help='Verify setup without opening the dashboard')
     args = parser.parse_args()
     if sys.platform not in {'darwin', 'linux'} or sys.version_info < (3, 10):
         parser.error('Use Python 3.10 or later on macOS or Linux.')
-    from monitor_settings import MIN_CHECK_INTERVAL_SECONDS, MONITOR_CONFIG, read_monitor_config
+    if not args.check and not args.browser and open_existing_dashboard():
+        return
+    from monitor_settings import (MIN_CHECK_INTERVAL_SECONDS, MONITOR_CONFIG, monitor_runtime,
+                                  read_location, read_monitor_config)
 
     os.umask(0o077)
     if not MONITOR_CONFIG.exists():
@@ -147,16 +123,18 @@ def main():
         settings = read_monitor_config()
     except ValueError as error:
         parser.error(str(error))
-    province = args.province or settings.get('province', 'Barcelona')
+    default = settings.get('province', 'Barcelona')
     interval = settings.get('interval', MIN_CHECK_INTERVAL_SECONDS)
-    runtime = ROOT / Path(settings.get('runtime_dir') or f'tmp/proxy-monitor-{province.lower()}').expanduser()
+    runtime = monitor_runtime(settings)
     browser = args.browser or settings.get('browser') or os.environ.get('ICP_BROWSER_BINARY')
     install_dependencies()
     os.chdir(ROOT)
-    from proxy_monitor import browser_binary, run_monitor
+    from proxy_monitor import browser_binary
 
+    location = read_location(runtime, default)
+    label = 'Madrid + Barcelona' if location == 'alternate' else location
+    print(f'Check location: {label}. Runtime directory: {runtime}', flush=True)
     database = connect(settings)
-    entries = configure_inputs(province, runtime, database)
     try:
         binary = browser_binary(browser or install_browser())
     except ValueError as error:
@@ -165,16 +143,18 @@ def main():
     if args.check:
         from notification_bridge import applicant_for_form
 
+        print(f'Loaded {len(database.monitor_proxies())} proxies from the local database for {label}.', flush=True)
         applicant_for_form(database.read_applicants())
         print('Verified the shared applicant record.')
-        print(f'Interval: {interval} seconds. Runtime directory: {runtime}')
-        print('Setup verified. Run again without --check to start the monitor.')
+        print(f'Interval: {interval} seconds.')
+        print('Setup verified. Run again without --check to open the dashboard.')
         return
     if sys.platform == 'linux' and not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
         raise SystemExit('Start the monitor from a Linux desktop session.')
-    print(f'Starting {province} monitor with a {interval}-second interval. Press Ctrl+C to stop.', flush=True)
-    run_monitor(province=province, interval=interval, runtime_dir=runtime, binary=binary,
-                shared_database=database, entries=entries, require_shared=True)
+    from monitor_dashboard import serve_dashboard
+
+    serve_dashboard(runtime, 8766, settings={**settings, 'browser': str(binary)},
+                    shared_database=database, open_browser=True)
 
 
 if __name__ == '__main__':

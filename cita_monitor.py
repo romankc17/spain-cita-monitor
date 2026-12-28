@@ -526,8 +526,75 @@ def load_roster(path):
     return data
 
 
-def send_slot_email(message, config_path=Path("smtp.json"), *,
+SMTP_CONFIG_PATH = Path(__file__).resolve().with_name("smtp.json")
+EMAIL_ADDRESS_PATTERN = re.compile(
+    r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$"
+)
+
+
+def email_settings_path(config_path=None):
+    return Path(config_path) if config_path is not None else SMTP_CONFIG_PATH
+
+
+def load_email_settings(config_path=None):
+    path = email_settings_path(config_path)
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        config = {}
+    if not isinstance(config, dict):
+        config = {}
+    sender = config.get("username") if isinstance(config.get("username"), str) else ""
+    recipient = config.get("recipient") if isinstance(config.get("recipient"), str) else ""
+    host = config.get("host") if isinstance(config.get("host"), str) and config.get("host") else "smtp.gmail.com"
+    port = config.get("port") if type(config.get("port")) is int and 1 <= config.get("port") <= 65535 else 587
+    password = config.get("password") if isinstance(config.get("password"), str) else ""
+    return {"sender": sender, "recipient": recipient, "host": host, "port": port,
+            "hasPassword": bool(password.strip()),
+            "configured": bool(sender.strip() and recipient.strip() and password.strip())}
+
+
+def save_email_settings(sender, password, recipient, config_path=None):
+    path = email_settings_path(config_path)
+    sender = sender.strip() if isinstance(sender, str) else ""
+    recipient = recipient.strip() if isinstance(recipient, str) else ""
+    supplied = "".join(password.split()) if isinstance(password, str) else ""
+    for label, value in (("Gmail sender address", sender), ("Recipient email address", recipient)):
+        if len(value) > 254 or not EMAIL_ADDRESS_PATTERN.fullmatch(value):
+            raise ValueError(f"Enter a valid {label}.")
+    if supplied and (not 8 <= len(supplied) <= 128 or not supplied.isprintable()):
+        raise ValueError("Enter a valid Gmail app password.")
+    existing = {}
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            existing = loaded
+    except (OSError, ValueError, TypeError):
+        existing = {}
+    if not supplied:
+        previous = existing.get("password")
+        supplied = previous.strip() if isinstance(previous, str) else ""
+        if not supplied:
+            raise ValueError("Enter the Gmail app password.")
+    config = {"host": "smtp.gmail.com", "port": 587, "username": sender,
+              "password": supplied, "recipient": recipient}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=".smtp-", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump(config, stream, indent=2)
+            stream.write("\n")
+        Path(temporary).chmod(0o600)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+    return load_email_settings(path)
+
+
+def send_slot_email(message, config_path=None, *,
                     subject="Possible Spain TIE appointment available"):
+    config_path = email_settings_path(config_path)
     if not config_path.exists():
         log("email", "Email alerts disabled: smtp.json is missing.", C.YELLOW)
         return False
@@ -901,6 +968,8 @@ class ProxySession:
         driver.reuse_entry = self.fresh_capture
         self.fresh_capture = False
         for applicant in roster:
+            if not applicant.get("enabled", True):
+                continue
             for office_name in offices_for(applicant, runtime):
                 province = applicant.get("province_code", runtime.province_code)
                 location = PROVINCES.get(province, f"province {province}")
@@ -1164,7 +1233,7 @@ def self_test():
         config_path = Path(tmp) / "smtp.json"
         config_path.write_text(json.dumps({
             "host": "smtp.example.com", "port": 587, "username": "sender@example.com",
-            "password": "test-secret", "recipient": "recipient@example.com",
+            "password": "test-secret", "recipient": "romanchhetri02@gmail.com",
         }))
         assert send_slot_email("Possible slot; nothing booked.", config_path)
         smtp.assert_called_once_with("smtp.example.com", 587, timeout=30)
@@ -1174,7 +1243,7 @@ def self_test():
         assert context.get_ca_certs()
         server.login.assert_called_once_with("sender@example.com", "test-secret")
         mail = server.send_message.call_args.args[0]
-        assert mail["To"] == "recipient@example.com"
+        assert mail["To"] == "romanchhetri02@gmail.com"
         assert "Possible slot; nothing booked." in mail.get_content()
         assert "test-secret" not in mail.as_string()
         server.send_message.side_effect = smtplib.SMTPException("delivery failed")

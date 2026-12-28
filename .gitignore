@@ -26,6 +26,7 @@ output/
 tmp/
 *.har
 *.log
+webshare-health.txt
 
 # Shared Postgres connection string.
 .spain-database-url

@@ -2,12 +2,11 @@
 import hashlib
 import json
 import os
-import re
 import tempfile
 from datetime import date, time
 from pathlib import Path
 
-from notification_bridge import applicant_for_form
+from client_roster import enabled_clients, normalize_email, normalize_phone, stored_contact
 
 DEFAULTS = {'city': 'either', 'dateFrom': '', 'dateTo': '',
             'timeFrom': '', 'timeTo': '', 'offices': ''}
@@ -58,23 +57,36 @@ def applicant_key(applicant):
     return hashlib.sha256(json.dumps(applicant, sort_keys=True).encode()).hexdigest()
 
 
-def prepare_once(database, preferences, contact):
+def client_contact(database, applicant):
+    rows = [row for row in database.read_applicants()
+            if isinstance(row, dict) and row.get('nie') == applicant['nie'] and row.get('enabled', True)]
+    for row in sorted(rows, key=lambda row: row.get('province_code') != 8):
+        contact = stored_contact(row)
+        if contact['phone'] and contact['email']:
+            return contact
+    return {'phone': '', 'email': ''}
+
+
+def prepare_once(database, preferences, contact=None):
     if database is None:
-        raise ValueError('Automatic preparation requires the shared database.')
+        raise ValueError('Automatic preparation requires the local database.')
     preferences = validate_preferences(preferences)
-    if not isinstance(contact, dict) or set(contact) != {'phone', 'email'} or not all(
-            isinstance(value, str) for value in contact.values()):
+    if contact is not None and (not isinstance(contact, dict) or not set(contact) <= {'phone', 'email'}
+                                or not all(isinstance(value, str) for value in contact.values())):
         raise ValueError('Enter the applicant’s phone and email.')
-    phone = re.sub(r'[ -]', '', contact['phone']).removeprefix('+34')
-    email = contact['email'].strip()
-    if not re.fullmatch(r'[67][0-9]{8}', phone):
-        raise ValueError('Enter a Spanish mobile number with nine digits.')
-    if len(email) > 254 or not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', email):
-        raise ValueError('Enter a valid booking email address.')
-    roster = database.read_applicants()
+    roster = enabled_clients(database.read_applicants())
     if len(roster) != 1:
         raise ValueError('Automatic preparation requires exactly one monitored applicant.')
-    applicant = applicant_for_form(roster)
+    applicant = roster[0]
+    saved = client_contact(database, applicant)
+    phone_input = (contact or {}).get('phone', '').strip() or saved['phone']
+    email_input = (contact or {}).get('email', '').strip() or saved['email']
+    if not phone_input:
+        raise ValueError('Add the client’s Spanish mobile on the Clients page.')
+    if not email_input:
+        raise ValueError('Add the client’s booking email on the Clients page.')
+    phone = normalize_phone(phone_input)
+    email = normalize_email(email_input)
     database.write_preferences({**preferences, 'preparation': {
         'applicant': applicant_key(applicant), 'phone': phone, 'email': email,
     }})
@@ -85,6 +97,8 @@ def take_preparation(database, applicant, province):
     """Consume the approval under the preferences row lock, before any form action."""
     if database is None or not applicant:
         return None
+    if hasattr(database, 'take_preparation'):
+        return database.take_preparation(applicant, province)
     with database.connect() as connection:
         row = connection.execute('select value from spain_monitor.preferences where id for update').fetchone()
         if not row or not isinstance(row[0], dict) or 'preparation' not in row[0]:
@@ -96,7 +110,7 @@ def take_preparation(database, applicant, province):
                 or not isinstance(approval, dict) or approval.get('applicant') != applicant_key(applicant)):
             return None
         roster = connection.execute('select roster from spain_monitor.applicants where id').fetchone()
-        if not roster or len(roster[0]) != 1 or applicant_for_form(roster[0]) != applicant:
+        if not roster or enabled_clients(roster[0]) != [applicant]:
             return None
         connection.execute("update spain_monitor.preferences set value = value - 'preparation' where id")
         return {'city': preferences['city'], 'offices': preferences['offices'],

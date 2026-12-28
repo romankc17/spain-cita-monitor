@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Clients · Appointment watch</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/booking.css">
+  <link rel="stylesheet" href="/clients.css">
+  <script defer src="/clients.js"></script>
+</head>
+<body>
+<header><a class="brand" href="/"><svg viewBox="0 0 40 40" aria-hidden="true"><rect x="3" y="3" width="34" height="34" rx="10"/><path d="M12 26V15m8 11V11m8 15v-8"/></svg><div><strong>Appointment watch</strong><span>Spain ICP / Fingerprints</span></div></a><nav aria-label="Main navigation"><a href="/">Monitor</a><a href="/proxies">Proxies</a><a href="/clients" aria-current="page">Clients</a><a href="/booking">Booking</a><a href="/settings">Settings</a></nav></header>
+<main class="booking-main">
+  <section class="booking-intro">
+    <h1>Clients</h1>
+    <p>Each new ICP form uses the next enabled client in list order, across all proxies and both cities.</p>
+  </section>
+  <div class="booking-layout">
+    <section class="booking-form-panel" aria-labelledby="list-title">
+      <div class="panel-heading section-heading">
+        <div><h2 id="list-title">Client list</h2><p id="count">Loading clients…</p></div>
+        <button id="add" disabled>+ Add client</button>
+      </div>
+      <ol id="clients"></ol>
+      <p id="empty" hidden>Add your first client to start checking slots.</p>
+    </section>
+    <section class="booking-form-panel" aria-labelledby="editor-title">
+      <div class="panel-heading">
+        <h2 id="editor-title">Add client</h2>
+        <p id="storage"></p>
+      </div>
+      <form id="client-form" autocomplete="off">
+        <fieldset disabled>
+          <div class="field-grid">
+            <label class="wide">Full name as on the NIE
+              <input name="name" required maxlength="120">
+            </label>
+            <label>NIE
+              <input name="nie" required maxlength="9" pattern="[XxYyZz][0-9]{7}[A-Za-z]" placeholder="X1234567L">
+            </label>
+            <label>Birth year
+              <input name="birth_year" required inputmode="numeric" maxlength="4" pattern="[0-9]{4}" placeholder="1990">
+            </label>
+            <label class="wide">Nationality
+              <input name="nationality" required maxlength="120" placeholder="As listed on ICP, e.g. NEPAL">
+            </label>
+            <label>Spanish mobile number
+              <input name="phone" type="tel" required maxlength="18" placeholder="600000000" autocomplete="off">
+            </label>
+            <label>Booking email
+              <input name="email" type="email" required maxlength="254" placeholder="name@example.com" autocomplete="off">
+            </label>
+          </div>
+          <p class="field-hint">The mobile number and email are used automatically on ICP’s booking contact form.</p>
+          <label class="session-toggle"><input name="enabled" type="checkbox" checked> Include in slot checks</label>
+          <div class="form-actions">
+            <button type="submit" class="primary">Save client</button>
+            <button type="button" id="cancel" hidden>Cancel</button>
+            <button type="button" id="remove" hidden>Remove</button>
+          </div>
+        </fieldset>
+        <p id="feedback" role="status"></p>
+      </form>
+    </section>
+  </div>
+</main>
+</body>
+</html>

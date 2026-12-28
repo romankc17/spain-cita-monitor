@@ -2,21 +2,16 @@
 
 import hashlib
 import os
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 from monitor_settings import SESSION_PROXY_HOSTS, read_monitor_config
+from sqlite_database import SQLiteDatabase, open_database, proxy_job_key
 
 CONFIG = Path(__file__).resolve().with_name('.spain-database-url')
-
-
-def proxy_job_key(proxy):
-    parsed = urlsplit(proxy)
-    port = parsed.port or (443 if parsed.scheme == 'https' else 80)
-    session = unquote(parsed.username or '') if parsed.hostname in SESSION_PROXY_HOSTS else ''
-    return hashlib.sha256(f'{parsed.hostname}:{port}/{session}'.encode()).hexdigest()
 
 
 class SharedDatabase:
@@ -27,38 +22,56 @@ class SharedDatabase:
             raise OSError('Install requirements.txt to use the shared database') from None
         self.driver = psycopg
         self.connection_string = connection_string
+        self.connection = None
+        self.lock = threading.RLock()
 
     @classmethod
     def configured(cls):
-        connection_string = os.environ.get('SPAIN_DATABASE_URL')
-        if connection_string is None:
-            connection_string = read_monitor_config().get('database_url')
-        if connection_string is None:
+        return open_database()
+
+    def open(self):
+        settings = self.driver.conninfo.conninfo_to_dict(self.connection_string)
+        sslmode = settings.get('sslmode')
+        if sslmode not in {'verify-ca', 'verify-full'}:
+            sslmode = 'require'
+        root_cert = settings.get('sslrootcert')
+        if root_cert and root_cert != 'system':
+            root_cert = str(CONFIG.parent / root_cert)
+        connection = self.driver.connect(self.connection_string, connect_timeout=5, sslmode=sslmode,
+                                         sslrootcert=root_cert, prepare_threshold=None)
+        connection.execute('set statement_timeout = 1200')
+        connection.commit()
+        return connection
+
+    def close(self):
+        connection, self.connection = self.connection, None
+        if connection is not None:
             try:
-                connection_string = CONFIG.read_text().strip()
-            except FileNotFoundError:
-                return None
-        if not connection_string:
-            raise OSError('The shared database connection string is empty')
-        return cls(connection_string)
+                connection.close()
+            except Exception:
+                pass
 
     @contextmanager
     def connect(self):
+        # Each connection setup takes seconds with the hosted database. Reuse
+        # one connection per process; the monitor and dashboard call small
+        # queries frequently while scheduling checks.
+        with self.lock:
+            try:
+                if self.connection is None or self.connection.closed or self.connection.broken:
+                    self.close()
+                    self.connection = self.open()
+                with self.connection.transaction():
+                    yield self.connection
+            except self.driver.Error:
+                self.close()
+                raise OSError('Shared database unavailable. Check the connection and migration.') from None
+
+    def __del__(self):
         try:
-            settings = self.driver.conninfo.conninfo_to_dict(self.connection_string)
-            sslmode = settings.get('sslmode')
-            if sslmode not in {'verify-ca', 'verify-full'}:
-                sslmode = 'require'
-            root_cert = settings.get('sslrootcert')
-            if root_cert and root_cert != 'system':
-                root_cert = str(CONFIG.parent / root_cert)
-            with self.driver.connect(self.connection_string, connect_timeout=5, sslmode=sslmode,
-                                     sslrootcert=root_cert,
-                                     prepare_threshold=None) as connection:
-                connection.execute('set local statement_timeout = 1200')
-                yield connection
-        except self.driver.Error:
-            raise OSError('Shared database unavailable. Check the connection and migration.') from None
+            self.close()
+        except Exception:
+            pass
 
     def check(self):
         with self.connect() as connection:
@@ -77,12 +90,40 @@ class SharedDatabase:
             ).fetchall()
             return proxies, self._slot_pause(connection)
 
+    def monitor_proxies(self):
+        entries = self.read_proxies()
+        if not any(enabled for _, _, enabled in entries):
+            raise ValueError('Supabase has no enabled proxies.')
+        for _, proxy, _ in entries:
+            parsed = urlsplit(proxy)
+            if parsed.scheme not in {'http', 'https'} or not parsed.hostname or not parsed.username:
+                raise ValueError('Supabase must contain authenticated HTTP(S) proxies.')
+        return entries
+
     def read_applicants(self):
         with self.connect() as connection:
             row = connection.execute('select roster from spain_monitor.applicants where id').fetchone()
         if not row:
             raise ValueError('The shared applicant roster is empty.')
         return row[0]
+
+    @contextmanager
+    def client_transaction(self):
+        from psycopg.types.json import Jsonb
+
+        with self.connect() as connection:
+            row = connection.execute(
+                'select roster, next_client from spain_monitor.applicants where id for update'
+            ).fetchone()
+            if not row:
+                raise ValueError('The shared applicant roster is empty.')
+            state = {'roster': row[0], 'index': row[1]}
+            yield state
+            if state['roster'] != row[0]:
+                connection.execute('update spain_monitor.applicants set roster = %s, next_client = %s where id',
+                                   (Jsonb(state['roster']), state['index']))
+            elif state['index'] != row[1]:
+                connection.execute('update spain_monitor.applicants set next_client = %s where id', (state['index'],))
 
     def add_proxies(self, entries):
         with self.connect() as connection:

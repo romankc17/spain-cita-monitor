@@ -263,7 +263,6 @@ body:has(dialog[open]) { overflow:hidden; }
   .event-filters input { min-width:100px; }
   .event { padding:14px; grid-template-columns:24px 1fr; gap:6px 12px; }
   .event time { grid-column:2; grid-row:2; font-size:13px; color:var(--muted); }
-  .event time small { display:inline; margin-left:10px; }
   .event-title { display:grid; gap:4px; }
   .event-port { justify-self:start; }
   .journey { grid-template-columns:repeat(3,1fr); row-gap:12px; }

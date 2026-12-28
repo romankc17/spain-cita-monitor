@@ -1,0 +1,30 @@
+[
+  {
+    "name": "actionable date overrides conflicting no-slot text",
+    "text": "No hay citas disponibles",
+    "html": "<select id=\"txtFecha\"><option value=\"1\">07/12/2026</option></select>No hay citas disponibles",
+    "bookingControls": true,
+    "expected": "possible_slots"
+  },
+  {
+    "name": "booking instruction without actionable evidence needs review",
+    "text": "Seleccione la fecha",
+    "html": "Seleccione la fecha",
+    "bookingControls": false,
+    "expected": "attention"
+  },
+  {
+    "name": "empty date control needs review",
+    "text": "",
+    "html": "<select id=\"txtFecha\"></select>",
+    "bookingControls": false,
+    "expected": "attention"
+  },
+  {
+    "name": "no-slot text without actionable evidence is a completed negative result",
+    "text": "No hay citas disponibles",
+    "html": "No hay citas disponibles",
+    "bookingControls": false,
+    "expected": "no_slots"
+  }
+]

@@ -79,8 +79,9 @@ function renderLiveSessions() {
   }
   if(!rows.length){
     const empty=el('div','live-empty');
-    empty.append(el('strong','',live?'Waiting for the next eligible proxy':disconnected?'Dashboard connection lost':data.stale?'Waiting for a fresh monitor report':'Monitoring is stopped'));
-    empty.append(el('p','',live?'No form check is in progress. Proxies will start as their cooldowns and the shared schedule allow.':'No live progress is shown until the monitor reports again. Your completed checks remain below.'));
+    const paused = live && data.sitePauseUntil > Date.now();
+    empty.append(el('strong','',paused?'ICP cooldown':live?'Waiting for the next eligible proxy':disconnected?'Dashboard connection lost':data.stale?'Waiting for a fresh monitor report':'Monitoring is stopped'));
+    empty.append(el('p','',paused?'The monitor will resume automatically when the cooldown ends.':live?'No form check is in progress. Proxies will start as their cooldowns and the shared schedule allow.':'No live progress is shown until the monitor reports again. Your completed checks remain below.'));
     list.append(empty);
   }
   list.scrollTop=scroll;
@@ -89,7 +90,7 @@ function renderLiveSessions() {
 function nextTurn(row) {
   if (!isLive()) return row.lastCheck ? shortDate(row.lastCheck) + '\n' + time(row.lastCheck).slice(0, 5) : '—'
   if (row.disabled) return '—'
-  if(row.loaded===false) return 'Restart to load';
+  if(row.loaded===false) return data.schedulerMode==='single_proxy'?'Outside this run':'Restart to load';
   if(row.mode==='checking') return 'In progress';
   if(['stopped','disabled','possible_slots'].includes(row.mode)) return '—';
   if(row.quarantineUntil>Date.now()) return `Quarantined ${duration((row.quarantineUntil-Date.now())/1000)}`;
@@ -112,11 +113,13 @@ function renderSummary() {
   if (!data) return
   const live = isLive()
   const active = activeMonitor()
+  const sitePaused = live && data.sitePauseUntil > Date.now()
+  const sharedBrowser = data.schedulerMode === 'shared_browser'
   const status = disconnected ? 'Dashboard offline' : data.possibleSlot ? 'Possible appointment' : data.sharedPause ? 'Shared pause' :
-    !active ? 'Monitor stopped' : data.stale ? 'Report is stale' : live ? 'Monitor running' : 'Monitor starting'
+    !active ? 'Monitor stopped' : data.stale ? 'Report is stale' : sitePaused ? 'Checks paused' : live ? 'Monitor running' : 'Monitor starting'
   if ($('connection').textContent !== status) $('connection').textContent = status
-  $('connection').classList.toggle('live',live)
-  $('connection').classList.toggle('warning',active && data.stale)
+  $('connection').classList.toggle('live',live && !sitePaused)
+  $('connection').classList.toggle('warning',sitePaused || (active && data.stale))
   const city = data.locationMode === 'alternate' ? 'Madrid + Barcelona' : data.locationMode
   if ($('province').textContent !== city) {
     $('province').textContent = city
@@ -136,11 +139,17 @@ function renderSummary() {
   $('reset-countdowns').disabled = busy || !live || data.possibleSlot || !data.countdownResetSupported
   $('reset-help').textContent = 'Clears failure cooldowns. Quarantines stay in effect.'
   $('gap').textContent = Math.ceil(data.targetGap || data.gap || 30)
-  $('interval').textContent = data.interval || 30
+  $('gap-label').textContent = sharedBrowser ? 'minimum between slot checks' : 'minimum between starts'
+  $('interval').textContent = sharedBrowser ? (data.maxParallelFlows || data.workers || 5) : (data.interval || 30)
+  $('interval-label').textContent = sharedBrowser ? 'parallel Chrome workers' : 's per proxy'
+  const wait = duration((data.nextPoolTurnAt-Date.now())/1000)
   $('pool-turn').textContent = !live ? 'Scheduling begins when the monitor starts.' :
-    data.nextPoolTurnAt > Date.now() ? 'Next start in '+duration((data.nextPoolTurnAt-Date.now())/1000) : 'Waiting for the next eligible proxy.'
+    data.proxies.some(row=>row.mode==='checking') ? 'Check in progress' :
+    data.nextPoolTurnAt > Date.now() ? (sharedBrowser ? 'Next form eligible in ' : 'Next turn eligible in ')+wait : 'Waiting for the next eligible proxy.'
   $('transport-mode').textContent = data.availabilityTransport === 'native_browser' ? 'Browser checks' : 'Direct API checks'
-  $('transport-help').textContent = 'Each eligible proxy takes one turn at a time.'
+  const single = live && data.schedulerMode==='single_proxy'
+  $('transport-help').textContent = single ? 'One Chrome session · '+data.proxies.find(row=>row.loaded)?.label :
+    live && sharedBrowser ? (data.maxParallelFlows||5)+' parallel Chrome workers · each flow uses a fresh profile and the next proxy · '+duration(data.postSuccessSeconds||20)+' minimum between successful checks.' : 'Each eligible proxy takes one turn at a time.'
   const enabled = data.proxies.filter(row=>!row.disabled)
   const latest = data.successfulChecks?.[0]
   const activity = data.checkActivity
@@ -154,14 +163,15 @@ function renderSummary() {
   $('checking-label').textContent = active ? 'Checking now' : 'Disabled proxies'
   $('checking').textContent = live ? data.proxies.filter(row=>row.mode==='checking').length : active ? '—' : data.proxies.length - enabled.length
   $('cooldown').textContent = live ? enabled.filter(row=>row.mode==='cooldown'||row.retryAt>Date.now()||row.quarantineUntil>Date.now()).length+' cooling down' : active ? 'Awaiting report' : data.proxies.length + ' in total'
-  $('check-activity').textContent = live && activity?.lastStartedAt ? 'Last start '+time(activity.lastStartedAt)+' ES' : ''
+  $('check-activity').textContent = live && activity?.lastStartedAt ? 'Last start '+time(activity.lastStartedAt)+' ES' +
+    (activity.latestStartGapSeconds > 0 ? ' · Last gap '+duration(activity.latestStartGapSeconds) : '') : ''
   const notice = disconnected ? 'Connection lost. Showing the last available data.' :
     data.possibleSlot ? (data.bookingEvidence?.summary || 'A possible appointment is waiting for review.') :
     data.sharedPause ? 'Another computer found a possible appointment. Checks are paused across the shared pool.' :
     !enabled.length ? 'Enable a proxy in Proxies to start monitoring.' :
     active && data.stale ? 'The monitor is running, but its last report is out of date.' :
-    live && data.sitePauseUntil>Date.now() ? 'Checks paused until '+time(data.sitePauseUntil)+' Madrid time.' :
-    live && data.notLoadedCount ? data.notLoadedCount+' proxies need a restart to join the pool.' :
+    sitePaused ? SessionView.poolNotice(data) :
+    live && !single && data.notLoadedCount ? data.notLoadedCount+' proxies need a restart to join the pool.' :
     live ? SessionView.poolNotice(data) : ''
   const alert = $('notice')
   if (alert.dataset.message !== notice) {
@@ -247,12 +257,15 @@ function renderDetail(){
   $('detail-next').textContent = isLive() ? nextTurn(row) : localTime(row.lastCheck)
   $('detail-failures').textContent=`${row.consecutiveCheckFailures||0}${row.quarantineUntil>Date.now()?' / quarantined':''}`;
   const quarantined=row.quarantineUntil>Date.now();
+  $('run-single').hidden=data.processAlive||data.possibleSlot||!row.configured||row.disabled;
+  $('run-single').disabled=busy||disconnected||data.sharedPause;
   $('reset-quarantine').hidden=!quarantined;
   $('reset-quarantine').disabled=busy||disconnected||data.possibleSlot||row.mode==='checking';
   $('check-port').textContent=isLive()&&row.mode==='checking'?'Check in progress':row.queued?'Check queued':'Queue check';
   $('check-port').disabled=busy||disconnected||data.possibleSlot||data.sharedPause||row.queued||isLive()&&row.mode==='checking'||row.configured===false;
-  $('open-proxy').disabled=busy||disconnected||data.possibleSlot||data.sharedPause||row.configured===false;
-  $('open-proxy-help').textContent=quarantined?'Reset quarantine to clear this proxy’s failure streak.':row.disabled?'Queued checks wait until you enable this proxy.':!activeMonitor()?'Queued checks wait until you start the monitor.':'Queued checks run at the next eligible turn.';
+  const waitingForBrowser = isLive() && data.schedulerMode==='shared_browser' && !row.browserAlive;
+  $('open-proxy').disabled=busy||disconnected||data.possibleSlot||data.sharedPause||row.configured===false||waitingForBrowser;
+  $('open-proxy-help').textContent=waitingForBrowser?'Open Chrome when this proxy takes its turn.':quarantined?'Reset quarantine to clear this proxy’s failure streak.':row.disabled?'Queued checks wait until you enable this proxy.':!activeMonitor()?'Queued checks wait until you start the monitor.':'Queued checks run at the next eligible turn.';
   $('toggle-proxy').textContent=row.disabled?'Enable proxy':'Disable proxy';
   $('toggle-proxy').disabled=busy||disconnected||data.possibleSlot;
 }
@@ -294,9 +307,10 @@ function renderEvents(){
   for(const event of events){
     const eventDay=new Date(event.time).toLocaleDateString([],{weekday:'short',year:'numeric',month:'short',day:'numeric',timeZone:'Europe/Madrid'});
     if(timeline&&day!==eventDay){stream.append(el('h3','timeline-day',eventDay));day=eventDay;}
-    const item=el('article',`event ${event.kind}`),timestamp=el('time','',`${time(event.time)} ES`);timestamp.dateTime=event.time;
-    timestamp.setAttribute('aria-label',`Spain (Madrid): ${time(event.time)}; Nepal (Kathmandu): ${nepalTime(event.time)}`);
-    timestamp.append(el('small','timezone-nepal',`${nepalTime(event.time)} NP`));
+    const np=nepalTime(event.time), es=time(event.time);
+    const item=el('article',`event ${event.kind}`),timestamp=el('time','',`${np} NP`);timestamp.dateTime=event.time;
+    timestamp.setAttribute('aria-label',`Nepal (Kathmandu): ${np}; Spain (Madrid): ${es}`);
+    timestamp.append(el('small','timezone-spain',`${es} ES`));
     timestamp.append(el('small','',new Date(event.time).toLocaleDateString([],{month:'short',day:'numeric',timeZone:'Europe/Madrid'})));
     const icon=el('span','event-icon',{error:'!',result:'✓',slot:'★',step:'›',start:'↗',system:'·'}[event.kind]||'·');icon.setAttribute('aria-hidden','true');
     const content=el('div'),title=el('div','event-title');title.append(el('span','',event.title));
@@ -397,6 +411,7 @@ $('proxy-provider').addEventListener('change',event=>{
   renderProxies();renderEvents();
 });
 $('run').addEventListener('click',()=>command('start'));$('stop').addEventListener('click',()=>command('stop'));$('check-port').addEventListener('click',()=>command('check',selected));
+$('run-single').addEventListener('click',()=>command('start-single',selected));
 $('open-proxy').addEventListener('click',()=>command('open-proxy',selected));
 $('reset-quarantine').addEventListener('click',()=>command('reset-quarantine',selected));
 $('toggle-proxy').addEventListener('click',()=>{const row=data?.proxies.find(row=>row.id===selected);if(row)command(row.disabled?'enable-proxy':'disable-proxy',row.id);});

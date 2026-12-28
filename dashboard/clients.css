@@ -1,0 +1,28 @@
+#client-form, #empty { padding: 24px; }
+#client-form fieldset { margin: 0; }
+#client-form .field-grid { margin-top: 0; }
+#client-form .wide { grid-column: 1 / -1; }
+#client-form .session-toggle { margin-top: 20px; font-size: 15px; }
+#client-form input[name=name], #client-form input[name=nie], #client-form input[name=nationality], #client-form input[name=birth_year] { text-transform: uppercase; }
+.field-hint { margin-top: 12px; font-size: 14px; color: var(--muted, #5b6472); }
+#clients { list-style: none; padding: 0; margin: 0; }
+#clients li {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 20px 24px;
+  overflow-wrap: anywhere;
+}
+#clients li + li { border-top: 1px solid var(--line); }
+#clients li[aria-current] { background: var(--soft-blue); }
+#clients li:last-child { border-radius: 0 0 var(--radius) var(--radius); }
+#clients li div { flex: 1; }
+#clients p { margin-top: 4px; font-size: 14px; }
+#clients .session-status { margin: 0; }
+#remove, #feedback.error { color: var(--red); }
+#feedback:not(:empty) { margin-top: 16px; }
+@media (max-width: 600px) {
+  #clients li { flex-wrap: wrap; gap: 12px; }
+  #clients li div { flex-basis: 100%; }
+  #clients button { margin-left: auto; }
+}

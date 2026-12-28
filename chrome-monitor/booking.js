@@ -35,13 +35,17 @@ const IcpBooking = (() => {
     if (single("#txtTelefonoCitado") && single("#emailUNO") && single("#emailDOS")) return "contact";
     if (["acCitar", "acOfertarCita", "acVerificarCita"].includes(path) &&
         ((single("#txtFecha") && single("#txtHora")) || offerRadios().length || bookingCalendarSlots().length)) return "offer";
-    if (path === "acVerificarCita") return confirmForm() ? "confirm" : null;
+    if (path === "acVerificarCita") {
+      if (confirmationForm(true)) return "sms";
+      return confirmationForm() ? "confirm" : null;
+    }
     return null;
   }
 
-  function confirmForm() {
+  function confirmationForm(sms = false) {
     const form = single('form[name="procedimientos"]');
     const button = single("#btnConfirmar");
+    const code = single("#txtCodigoVerificacion");
     if (!form || !button || button.closest("form") && button.closest("form") !== form ||
         normalize(button.value || button.textContent) !== "CONFIRMAR" || button.formTarget || button.hasAttribute("formaction") ||
         form.method !== "post" || (form.target && form.target !== "_self")) return null;
@@ -49,15 +53,19 @@ const IcpBooking = (() => {
     const target = new URL("acGrabarCita", location.href);
     if (action.origin !== target.origin || action.pathname.split(";")[0] !== target.pathname ||
         action.search || action.hash) return null;
-    if (form.querySelector('#txtCodigoVerificacion, [autocomplete="one-time-code"]') ||
-        /CODIGO DE VERIFICACION|CODIGO SMS|VERIFICACION VIA SMS/.test(normalize(form.innerText))) return null;
+    if (sms) {
+      if (!code || code.form !== form || !["text", "tel", "number", "search"].includes(code.type)) return null;
+    } else if (code || form.querySelector('[autocomplete="one-time-code"]') ||
+        /CODIGO DE VERIFICACION|CODIGO SMS|VERIFICACION VIA SMS/.test(normalize(form.innerText))) {
+      return null;
+    }
     const inputs = [...form.querySelectorAll("input, select, textarea")].filter(visible)
       .filter(input => !(input.tagName === "INPUT" && ["button", "submit", "reset", "image"].includes(input.type)));
-    if (inputs.some(input => input.tagName !== "INPUT" || input.type !== "checkbox")) return null;
+    if (inputs.some(input => input !== code && (input.tagName !== "INPUT" || input.type !== "checkbox"))) return null;
     const boxes = CONFIRM_BOXES.map(id => single("#" + id)).filter(Boolean);
     if (!boxes.some(box => box.id === "chkTotal") || boxes.some(box => box.type !== "checkbox" || box.form !== form) ||
-        inputs.some(input => !boxes.includes(input))) return null;
-    return {form, button, boxes};
+        inputs.some(input => input !== code && !boxes.includes(input))) return null;
+    return {form, button, boxes, code: code || null};
   }
 
   function reviewField(form, pattern) {
@@ -85,20 +93,43 @@ const IcpBooking = (() => {
     return candidates.find(value => /^(?=[A-Z0-9-]{5,64}$)(?=.*[0-9])[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(value)) || null;
   }
 
-  function confirm(plan) {
-    const controls = confirmForm();
-    const selected = plan?.selected;
-    if (!plan?.confirm || !controls || !selected ||
-        !/^\d{4}-\d{2}-\d{2}$/.test(selected.day) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(selected.time)) return false;
+  function validSelection(selected) {
+    return selected && /^\d{4}-\d{2}-\d{2}$/.test(selected.day) &&
+      /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(selected.time);
+  }
+
+  function completeConfirmation(controls, selected) {
+    if (!validSelection(selected)) return false;
     const review = reviewAppointment(controls.form);
     if (!review || review.day !== selected.day || review.time !== selected.time) return false;
     for (const box of controls.boxes) {
       if (!box.checked) box.click();
       if (!box.checked) return false;
     }
-    if (!controls.form.checkValidity() || !confirmForm() || single("#btnConfirmar") !== controls.button) return false;
+    if (!controls.form.checkValidity() || !confirmationForm(!!controls.code) ||
+        single("#btnConfirmar") !== controls.button) return false;
     controls.button.click();
     return true;
+  }
+
+  function confirm(plan) {
+    const controls = confirmationForm();
+    if (!plan?.confirm || !controls) return false;
+    return completeConfirmation(controls, plan.selected);
+  }
+
+  async function sms(plan) {
+    const controls = confirmationForm(true);
+    const code = typeof plan?.smsCode === "string" ? plan.smsCode.trim() : "";
+    if (!plan?.confirm || !plan?.sms || !controls || !/^[A-Za-z0-9]{4,12}$/.test(code)) return false;
+    if (plan.typeDelayMs && typeof typeLike === "function") await typeLike(controls.code, code, plan.typeDelayMs);
+    else {
+      controls.code.value = code;
+      controls.code.dispatchEvent(new Event("input", {bubbles: true}));
+      controls.code.dispatchEvent(new Event("change", {bubbles: true}));
+    }
+    if (controls.code.value.trim() !== code) return false;
+    return completeConfirmation(controls, plan.selected);
   }
 
   function nextButton(form, destinations, allowChallenge = false) {
@@ -151,15 +182,22 @@ const IcpBooking = (() => {
     return true;
   }
 
-  function contact(plan) {
+  async function contact(plan) {
     const fields = [["#txtTelefonoCitado", plan.phone], ["#emailUNO", plan.email], ["#emailDOS", plan.email]];
     const inputs = fields.map(([selector]) => single(selector));
     const form = inputs[0]?.form;
     const next = nextButton(form, "acOfertarCita");
     if (!next || inputs.some(input => !input || input.form !== form || input.value ||
         !["email", "text", "tel"].includes(input.type))) return false;
-    for (const [selector, value] of fields) fill(selector, value);
-    if (inputs.some((input, index) => input.value !== fields[index][1]) || !form.checkValidity() ||
+    if (plan.typeDelayMs && typeof typeLike === "function") {
+      for (let index = 0; index < fields.length; index++) {
+        await typeLike(inputs[index], fields[index][1], plan.typeDelayMs);
+      }
+    } else {
+      for (const [selector, value] of fields) fill(selector, value);
+    }
+    if (inputs.some((input, index) => input.value !== fields[index][1] &&
+        input.value.toLowerCase() !== fields[index][1].toLowerCase()) || !form.checkValidity() ||
         nextButton(form, "acOfertarCita") !== next) return false;
     next.click();
     return true;
@@ -417,16 +455,17 @@ const IcpBooking = (() => {
   }
 
   async function prepare(step, plan) {
-    if (!plan) return;
+    if (!plan || plan.smsWait) return;
     let prepared = false, selection = null, reference = null;
     try {
       if (step === stage()) {
         if (step === "confirm") prepared = confirm(plan);
+        else if (step === "sms") prepared = await sms(plan);
         else if (step === "receipt") {
           reference = appointmentReference();
           prepared = !!reference;
         } else {
-          prepared = {office, contact, offer}[step](plan);
+          prepared = await {office, contact, offer}[step](plan);
           if (step === "offer" && prepared) {
             selection = prepared;
             prepared = true;
@@ -436,7 +475,7 @@ const IcpBooking = (() => {
     } finally {
       if (step === "offer") {
         await chrome.runtime.sendMessage({type: "booking-outcome", selected: prepared, ...(selection ? {selection} : {})});
-      } else if (step === "confirm") {
+      } else if (step === "confirm" || step === "sms") {
         await chrome.runtime.sendMessage({type: "booking-outcome", selected: prepared});
       } else if (step === "receipt") {
         await chrome.runtime.sendMessage({type: "booking-outcome",

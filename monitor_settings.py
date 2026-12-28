@@ -9,10 +9,38 @@ from pathlib import Path
 
 LOCATION_MODES = {'Madrid', 'Barcelona', 'alternate'}
 MIN_CHECK_INTERVAL_SECONDS = 30
+SCHEDULE_WORKERS_RANGE = (1, 8)
+SCHEDULE_GAP_RANGE = (5, 300)
+DEFAULT_SCHEDULE_SETTINGS = {'workers': 5, 'gapSeconds': 20}
 SESSION_PROXY_HOSTS = {'isp.decodo.com', 'es.decodo.com', 'geo.g-w.info', 'pr.oxylabs.io', 'proxy.soax.com'}
 
 
 MONITOR_CONFIG = Path(__file__).resolve().with_name('monitor.config.json')
+
+
+def monitor_runtime(settings):
+    root = MONITOR_CONFIG.parent
+    if settings.get('runtime_dir'):
+        return (root / Path(settings['runtime_dir']).expanduser()).resolve()
+    # Reuse existing profiles, cooldowns and history when upgrading.
+    for name in ('monitor', 'proxy-monitor-madrid', 'proxy-monitor-barcelona'):
+        directory = root / 'tmp' / name
+        if directory.is_dir():
+            return directory.resolve()
+    return root / 'tmp' / 'monitor'
+
+
+def initialize_location(directory, default):
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with lock_proxy_settings(directory):
+        if not (directory / 'location-settings.json').exists():
+            write_location(directory, default)
+
+
+def runtime_province(directory):
+    # The original province identifies old log records and saved browser profiles.
+    marker = directory / 'province.txt'
+    return marker.read_text().strip() if marker.exists() else 'Madrid'
 
 
 def read_monitor_config():
@@ -24,8 +52,8 @@ def read_monitor_config():
         raise ValueError('Invalid JSON in monitor.config.json.') from None
     if not isinstance(settings, dict) or set(settings) - {'province', 'interval', 'browser', 'runtime_dir', 'database_url'}:
         raise ValueError('Check the settings in monitor.config.json against monitor.config.example.json.')
-    if settings.get('province', 'Barcelona') not in ('Barcelona', 'Madrid'):
-        raise ValueError('Set province to Barcelona or Madrid in monitor.config.json.')
+    if settings.get('province', 'Barcelona') not in ('Barcelona', 'Madrid', 'alternate'):
+        raise ValueError('Set province to Barcelona, Madrid or alternate in monitor.config.json.')
     interval = settings.get('interval', MIN_CHECK_INTERVAL_SECONDS)
     if type(interval) is not int or interval < MIN_CHECK_INTERVAL_SECONDS:
         raise ValueError(f'interval must be an integer of at least {MIN_CHECK_INTERVAL_SECONDS} seconds.')
@@ -125,6 +153,45 @@ def write_location(directory, mode):
     temporary.write_text(json.dumps({'mode': mode}) + '\n')
     temporary.chmod(0o600)
     temporary.replace(output)
+
+
+def read_schedule_settings(directory):
+    path = Path(directory) / 'schedule-settings.json'
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError, TypeError):
+        return dict(DEFAULT_SCHEDULE_SETTINGS)
+    if not isinstance(data, dict):
+        return dict(DEFAULT_SCHEDULE_SETTINGS)
+    workers = data.get('workers')
+    gap = data.get('gapSeconds')
+    low, high = SCHEDULE_WORKERS_RANGE
+    if type(workers) is not int or not low <= workers <= high:
+        workers = DEFAULT_SCHEDULE_SETTINGS['workers']
+    low, high = SCHEDULE_GAP_RANGE
+    if type(gap) is not int or not low <= gap <= high:
+        gap = DEFAULT_SCHEDULE_SETTINGS['gapSeconds']
+    return {'workers': workers, 'gapSeconds': gap}
+
+
+def write_schedule_settings(directory, data):
+    if not isinstance(data, dict) or set(data) != {'workers', 'gapSeconds'}:
+        raise ValueError('Invalid scheduling settings.')
+    workers, gap = data['workers'], data['gapSeconds']
+    low, high = SCHEDULE_WORKERS_RANGE
+    if type(workers) is not int or not low <= workers <= high:
+        raise ValueError(f'Parallel Chrome workers must be between {low} and {high}.')
+    low, high = SCHEDULE_GAP_RANGE
+    if type(gap) is not int or not low <= gap <= high:
+        raise ValueError(f'Gap between checks must be between {low} and {high} seconds.')
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    output = directory / 'schedule-settings.json'
+    temporary = output.with_suffix('.json.tmp')
+    temporary.write_text(json.dumps({'workers': workers, 'gapSeconds': gap}) + '\n')
+    temporary.chmod(0o600)
+    temporary.replace(output)
+    return {'workers': workers, 'gapSeconds': gap}
 
 
 def disabled_marker(directory, tag):

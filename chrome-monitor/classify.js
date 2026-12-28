@@ -7,17 +7,22 @@
     } catch { return false; }
   }
 
+  const NO_SLOTS = /NO HAY CITAS DISPONIBLES|NO EXISTEN CITAS DISPONIBLES|NO HAY HUECOS DISPONIBLES|NO APPOINTMENTS (?:ARE )?AVAILABLE/;
+  function hasNoSlotsResult(text) {
+    return NO_SLOTS.test(String(text || ""));
+  }
+
   function classify(snapshot) {
     const text = snapshot.text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
     if (/REQUEST REJECTED|REQUESTED URL WAS REJECTED|INTRUSION PREVENTION|ACCESS DENIED|ACCESO DENEGADO/.test(text) ||
         (text.includes("PLEASE ENABLE JAVASCRIPT") && text.includes("YOUR SUPPORT ID IS"))) return "blocked";
-    if (!availabilityPath(snapshot.url) || snapshot.identityForm || snapshot.procedureForm) return "attention";
+    if (!availabilityPath(snapshot.url) && snapshot.missingControls !== true) return "attention";
+    if (snapshot.identityForm || snapshot.procedureForm) return "attention";
     if (/SESION (?:HA )?(?:CADUCADO|CADUCADA|EXPIRADO|EXPIRADA)|SE HA PRODUCIDO UN ERROR|MANTENIMIENTO|MAINTENANCE|INTERNAL SERVER ERROR|SERVICE UNAVAILABLE/.test(text)) {
       return "attention";
     }
-    if (snapshot.bookingControls) return "possible_slots";
-    const noSlots = /NO HAY CITAS DISPONIBLES|NO APPOINTMENTS (?:ARE )?AVAILABLE/.test(text);
-    if (noSlots) return /SIN CL@VE|WITHOUT (?:A )?CL@VE/.test(text) ? "clave_only" : "no_slots";
+    if (availabilityPath(snapshot.url) && snapshot.bookingControls) return "possible_slots";
+    if (NO_SLOTS.test(text)) return /SIN CL@VE|WITHOUT (?:A )?CL@VE/.test(text) ? "clave_only" : "no_slots";
     return "attention";
   }
 
@@ -33,6 +38,6 @@
       return {acInfo: "information", acEntrada: "identity", acValidarEntrada: "menu", acCitar: "result"}[match[2]] || null;
     } catch { return null; }
   }
-  scope.IcpMonitor = {availabilityPath, classify, flowPhase};
+  scope.IcpMonitor = {availabilityPath, classify, flowPhase, hasNoSlotsResult};
   if (typeof module !== "undefined") module.exports = scope.IcpMonitor;
 })(globalThis);

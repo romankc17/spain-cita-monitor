@@ -21,11 +21,13 @@ After reviewing the appointment, use **Release shared pause** to let other runni
 
 ## Configure the computers
 
-The Spain Monitor project
+The [Spain Monitor project](https://supabase.com/dashboard/project/hsipgvswvoexgszjaowo)
 already has the [scheduler](../supabase/migrations/202612240001_shared_monitor.sql),
 [proxy list](../supabase/migrations/202612240002_shared_proxies.sql),
 [applicant roster](../supabase/migrations/202612240003_shared_applicants.sql)
-and a restricted `spain_runner` login. The runner can read the roster but cannot change it.
+and a restricted `spain_runner` login.
+
+For multi-client checks, apply the [client rotation migration](../supabase/migrations/202612250001_client_rotation.sql) once as the database owner. It adds the shared cursor and grants the runner permission to update the roster and cursor on the existing row. The dashboard uses these permissions to save client changes. Each new identity form takes its turn under a row lock.
 
 Use macOS or Linux with Python 3.10 or newer, a graphical desktop and internet
 access. Linux also needs Python's venv package and `unzip` for the browser download.
@@ -56,27 +58,32 @@ keep using `.spain-database-url` or a configured `database_url`.
 }
 ```
 
-Choose Barcelona or Madrid. The interval is in seconds per proxy, with a
-minimum of 30. Leave `browser` as `null` for automatic Chrome for Testing setup,
-or supply an executable path. The default runtime directory is
-`tmp/proxy-monitor-barcelona` or `tmp/proxy-monitor-madrid`. Use a separate
-directory for each province. Relative paths start at the project root.
+The first dashboard launch uses `province` as the initial location. Choose
+`Barcelona`, `Madrid` or `alternate` for both. The dashboard saves later
+selections in `location-settings.json`.
 
-Start or restart the monitor with
+The interval is in seconds per proxy, with a minimum of 30. Leave `browser`
+as `null` for automatic Chrome for Testing setup, or supply an executable
+path. New installations use `tmp/monitor` for both cities. Existing installations
+reuse their `tmp/proxy-monitor-madrid` or `tmp/proxy-monitor-barcelona` directory
+to preserve sessions and history. Set `runtime_dir` to choose a specific pool.
+Relative paths start at the project root.
+
+Open the dashboard with
 
 ```bash
 ./run-monitor
 ```
 
-The first run creates the config from the example if it is missing. The launcher
-installs dependencies, verifies Supabase and starts the monitor. Press Ctrl+C
-to stop. Use `./run-monitor --check` for verification without appointment checks.
-Restart after editing the config. When the database is unavailable, the runner
-pauses check dispatch.
+The launcher opens the existing dashboard or sets up a local dashboard at
+http://127.0.0.1:8766. Use `./run-monitor --check` to verify setup and see the
+saved location. Choose **Check location** and click **Apply location** to
+change cities. Use **Start monitor** and **Stop monitor** to control checks.
+Restart the dashboard after editing the config. When the database is unavailable,
+the runner pauses check dispatch.
 
 Supabase stores the applicant roster, booking preferences, proxy credentials
-and enabled settings. The monitor loads the applicant into memory at startup.
-Restart after changing the roster in Supabase.
+and enabled settings. The monitor reads the current roster for each new identity form.
 The monitor reads the list on startup and checks that a proxy is enabled before
 granting a job. Restart the runners after adding proxies, changing credentials
 or enabling a previously disabled proxy. Browser sessions,

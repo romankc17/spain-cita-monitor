@@ -14,6 +14,7 @@ import sys
 import threading
 import re
 import time
+import webbrowser
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address
@@ -23,13 +24,18 @@ from cita_monitor import SESSION_TAG_PREFIX, SUPPORT_ID_PATTERN, load_proxies, p
 from monitor_settings import (LOCATION_MODES, MIN_CHECK_INTERVAL_SECONDS, SESSION_PROXY_HOSTS, browser_request_path, countdown_not_before, disabled_marker, read_location,
                               quarantine_reset_path, request_quarantine_reset, reset_countdowns, set_proxies_disabled, set_proxy_disabled, write_location)
 from booking_preferences import prepare_once, read_booking, write_preferences
+from cita_monitor import load_email_settings, save_email_settings, send_slot_email
+from client_roster import ClientRoster
+from notification_bridge import write_sms_code
+from monitor_settings import (initialize_location, lock_proxy_settings, monitor_runtime, read_monitor_config, read_schedule_settings,
+                              runtime_province, write_schedule_settings)
 from shared_database import SharedDatabase
 from monitor_alerts import alert_status, check_alerts, public_evidence, read_json
 
 ROOT = Path(__file__).resolve().parent
 MODES = {'checking', 'cooldown', 'waiting', 'waiting_for_browser', 'starting', 'stopped', 'possible_slots'}
 PHASES = {'province', 'procedure', 'information', 'identity', 'menu', 'result'}
-BOOKING_STAGES = {'office', 'contact', 'offer', 'selected', 'confirming', 'receipt', 'booked', 'manual'}
+BOOKING_STAGES = {'office', 'contact', 'offer', 'selected', 'confirming', 'sms', 'receipt', 'booked', 'manual'}
 BOOKING_REFERENCE = re.compile(r'(?=[A-Z0-9-]{5,64}\Z)(?=.*[0-9])[A-Z0-9]+(?:-[A-Z0-9]+)*')
 PROXY_CATEGORIES = {
     'decodo': 'Decodo ISP',
@@ -104,6 +110,8 @@ def describe_event(message):
         reason = 'Timed out' if match[2] == 'TimeoutError' else 'Connection failed'
         return ('system' if match[3] == 'other' else 'error'), f'{reason}: {match[1].replace("_", " ")}', target
     if message.startswith('Monitoring paused:'):
+        if message.startswith('Monitoring paused: ICP returned 429 Too Many Requests'):
+            return 'error', 'Site rate limit (429)', 'All checks are paused during the site cooldown.'
         support = re.search(rf'(?:^|\. )Support ID: ({SUPPORT_ID_PATTERN})\.', message)
         identifier = support[1] if support else None
         if 'local direct-check setup' in message:
@@ -547,7 +555,8 @@ def snapshot(runtime, source=None, configured=None, categories=None):
                     or inferred_proxy_category(identifier, residential))
         description = message[1] if message else 'Waiting for a new report'
         if not loaded:
-            description = 'Restart the monitor to load this configured proxy.'
+            description = ('Outside this single-proxy run.' if source.get('schedulerMode') == 'single_proxy'
+                           else 'Restart the monitor to load this configured proxy.')
         elif (number(row.get('quarantineUntil')) or 0) > time.time() * 1000:
             description = 'Quarantined after repeated failed checks'
             if message and message[0] == 'error':
@@ -606,6 +615,8 @@ def snapshot(runtime, source=None, configured=None, categories=None):
             'roundRobinOrder': [proxy_id(tag) for tag in source.get('roundRobinOrder', []) if proxy_id(tag)],
             'interval': number(source.get('intervalSeconds')), 'gap': number(source.get('minimumPoolGapSeconds')),
             'targetGap': number(source.get('targetPoolGapSeconds')),
+            'postSuccessSeconds': number(source.get('poolPostSuccessDelaySeconds')),
+            'maxParallelFlows': number(source.get('maxParallelFlows')),
             'completed': sum(row['checks'] for row in rows), 'successfulProxies': sum(row['checks'] > 0 for row in rows),
             'possibleSlot': bool(source.get('possibleSlotProxy')),
             'bookingTabOpen': tab_open,
@@ -689,8 +700,10 @@ class MonitorUnavailable(ValueError):
 
 
 class MonitorControl:
-    def __init__(self, runtime, *, shared_database=None):
+    def __init__(self, runtime, *, shared_database=None, settings=None):
         self.runtime = Path(runtime).resolve()
+        settings = settings or {}
+        self.interval = settings.get('interval', MIN_CHECK_INTERVAL_SECONDS)
         self.shared_database = shared_database
         self.lock = threading.RLock()
         self.proxy_path = ROOT / 'proxies.txt'
@@ -698,10 +711,23 @@ class MonitorControl:
         self.process = None
         self.manual_processes = {}
         self.binary = ROOT / 'tmp/chrome-for-testing-157/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'
-        self.runner_arguments = [str(ROOT / 'proxy_monitor.py'), '--province', 'Madrid']
+        if settings.get('browser'):
+            self.binary = Path(settings['browser']).expanduser().resolve()
+        self.runner_arguments = [str(ROOT / 'proxy_monitor.py'), '--province', runtime_province(self.runtime)]
         if shared_database is not None:
             self.runner_arguments.insert(1, '--require-shared')
         self.runtime_arguments = ['--runtime-dir', str(self.runtime), '--browser', str(self.binary)]
+
+    def restart_soon(self, wait=20):
+        try:
+            self.act('stop')
+            deadline = time.monotonic() + wait
+            while self.owned_pid() is not None and time.monotonic() < deadline:
+                time.sleep(0.5)
+            if self.owned_pid() is None:
+                self.act('start')
+        except (OSError, subprocess.SubprocessError, MonitorUnavailable):
+            logging.exception('Could not restart the monitor after a scheduling change')
 
     def owned_pid(self):
         try:
@@ -712,7 +738,8 @@ class MonitorControl:
         # The current proxy file can change while a runner with the old interval is still active.
         runner = re.escape(' '.join(self.runner_arguments))
         runtime = re.escape(' '.join(self.runtime_arguments))
-        return pid if re.search(rf' {runner} --interval [1-9][0-9]* {runtime}$', command) else None
+        mode = r'(?: --shared-browser| --single-proxy [a-zA-Z0-9.-]+:[0-9]{1,5}(?:#[a-f0-9]{10})?)?'
+        return pid if re.search(rf' {runner}{mode} --interval [1-9][0-9]* {runtime}$', command) else None
 
     def configured(self, entries=None):
         if entries is None and self.shared_database is not None:
@@ -1041,7 +1068,7 @@ class MonitorControl:
                 if not pid or state['stale'] or not state['bookingTabOpen'] or not check:
                     raise MonitorUnavailable('The original ICP booking tab is unavailable.')
                 return self.open_booking_tab(winner, check)
-            if pause and action in {'start', 'check', 'open-proxy', 'reset-countdowns'}:
+            if pause and action in {'start', 'start-single', 'check', 'open-proxy', 'reset-countdowns'}:
                 raise MonitorUnavailable('All computers are paused for a possible appointment. Review Booking first.')
             if state['possibleSlot']:
                 raise ValueError('A possible slot needs review. Keep its browser open; controls are locked.')
@@ -1052,10 +1079,11 @@ class MonitorControl:
                 return ('Round reset requested. Waiting failure cooldowns will clear and the pool restarts '
                         'from its first eligible port after 30 seconds. Active checks finish normally.')
             if action == 'location':
-                write_location(self.runtime, mode)
+                with lock_proxy_settings(self.runtime):
+                    write_location(self.runtime, mode)
                 label = 'Madrid and Barcelona, preferring alternate cities when ready' if mode == 'alternate' else mode
                 return f'{label} from the next granted check. In-progress checks and cooldowns are preserved.'
-            if action == 'start':
+            if action in {'start', 'start-single'}:
                 if pid or (self.process and self.process.poll() is None):
                     return 'Monitor is already running.'
                 if not self.binary.is_file():
@@ -1067,14 +1095,27 @@ class MonitorControl:
                         raise MonitorUnavailable('No shared proxies are configured.')
                 except SystemExit as error:
                     raise MonitorUnavailable('No proxies are configured.') from error
-                arguments = [*self.runner_arguments, '--interval', str(MIN_CHECK_INTERVAL_SECONDS), *self.runtime_arguments]
+                arguments = self.runner_arguments.copy()
+                if action == 'start-single':
+                    matches = [tag for tag in configured if proxy_id(tag) == port]
+                    if len(matches) != 1:
+                        raise MonitorUnavailable('Choose one configured proxy.')
+                    tag = matches[0]
+                    if configured[tag].get('disabled', disabled_marker(self.runtime, tag).exists()):
+                        raise MonitorUnavailable('Enable this proxy before starting its session.')
+                    arguments.extend(['--single-proxy', tag])
+                else:
+                    arguments.append('--shared-browser')
+                arguments.extend(['--interval', str(self.interval), *self.runtime_arguments])
                 self.runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
                 with (self.runtime / 'monitor.log').open('a') as log:
                     self.process = subprocess.Popen([sys.executable, '-u', *arguments], cwd=ROOT,
                         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
                         env={**os.environ, 'ICP_DASHBOARD_ALERTS': '1'})
                 (self.runtime / 'dashboard-paused.json').unlink(missing_ok=True)
-                return 'Monitor starting. Saved sessions and cooldowns are preserved.'
+                if action == 'start-single':
+                    return f"Starting one Chrome session for {configured[tag]['label']}."
+                return 'Starting parallel shared Chrome workers for the enabled proxies.'
             if action == 'stop':
                 if not pid:
                     return 'Monitor is already stopped.'
@@ -1112,6 +1153,8 @@ class MonitorControl:
                 record_proxy_actions(self.runtime, [port], False)
                 return f"{row['label']} enabled. Existing cooldowns still apply."
             if action == 'open-proxy':
+                if pid and health.get('schedulerMode') == 'shared_browser' and not row['browserAlive']:
+                    raise MonitorUnavailable('Open Chrome when this proxy takes its turn.')
                 pool_browser = pid and row['loaded']
                 previous = self.manual_processes.get(tag)
                 already_open = previous is not None and previous.poll() is None
@@ -1171,6 +1214,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if origin is None or self.headers.get('Origin') != origin or not secrets.compare_digest(
                 self.headers.get('X-Dashboard-Token', ''), self.server.token):
             self.send_error(403)
+            return
+        if self.path == '/api/clients':
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                if not 0 < length <= 4096:
+                    raise ValueError('Invalid client entry size.')
+                request = json.loads(self.rfile.read(length))
+                self.json_reply(200, self.server.clients.update(request))
+            except (json.JSONDecodeError, UnicodeError):
+                self.json_reply(400, {'message': 'Invalid client details.'})
+            except ValueError as error:
+                self.json_reply(400, {'message': str(error)})
+            except OSError:
+                message = ('Could not save clients. Check the local database connection.'
+                           if self.server.shared_database else 'Could not save clients. Check local file permissions.')
+                self.json_reply(503, {'message': message})
             return
         if self.path == '/api/proxies/credentials':
             try:
@@ -1261,10 +1320,90 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     else:
                         preferences = write_preferences(self.server.runtime, data, shared_database=self.server.shared_database)
                 self.json_reply(200, {'preferences': preferences, 'armed': armed, 'message': 'Preferences saved.'})
-            except (ValueError, TypeError):
-                self.json_reply(400, {'message': 'Check the city, office names and booking contact details.'})
+            except (ValueError, TypeError) as error:
+                self.json_reply(400, {'message': str(error) or 'Check the city, office names and booking contact details.'})
             except OSError:
                 self.json_reply(503, {'message': 'Could not save preferences. Please try again.'})
+            return
+        if self.path == '/api/schedule-settings':
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                if not 0 < length <= 256:
+                    raise ValueError('Invalid scheduling settings size.')
+                data = json.loads(self.rfile.read(length))
+                saved = write_schedule_settings(self.server.runtime, data)
+                restarted = False
+                with self.server.control.lock:
+                    if self.server.control.owned_pid() is not None:
+                        health = read_health(self.server.runtime)
+                        if health.get('maxParallelFlows') != saved['workers']:
+                            restarted = True
+                            threading.Thread(target=self.server.control.restart_soon,
+                                             daemon=True).start()
+                self.json_reply(200, {'settings': saved, 'restarted': restarted,
+                                      'message': ('Scheduling saved. The gap applies immediately; the monitor is restarting to apply the worker count.'
+                                                  if restarted else 'Scheduling saved.')})
+            except (ValueError, TypeError) as error:
+                message = str(error) if isinstance(error, ValueError) and not isinstance(error, json.JSONDecodeError) else 'Invalid scheduling settings.'
+                self.json_reply(400, {'message': message})
+            except OSError:
+                logging.exception('Scheduling settings update failed')
+                self.json_reply(503, {'message': 'Could not save the scheduling settings.'})
+            return
+        if self.path == '/api/email-settings':
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                if not 0 < length <= 4096:
+                    raise ValueError('Invalid email settings size.')
+                data = json.loads(self.rfile.read(length))
+                if not isinstance(data, dict) or set(data) != {'sender', 'password', 'recipient'}:
+                    raise ValueError('Complete the Gmail sender, app password and recipient fields.')
+                settings = save_email_settings(data['sender'], data['password'], data['recipient'],
+                                               self.server.email_config_path)
+                self.json_reply(200, {'settings': settings, 'message': 'Email settings saved.'})
+            except (ValueError, TypeError) as error:
+                message = str(error) if isinstance(error, ValueError) and not isinstance(error, json.JSONDecodeError) else 'Check the email settings.'
+                self.json_reply(400, {'message': message})
+            except OSError:
+                logging.exception('Email settings update failed')
+                self.json_reply(503, {'message': 'Could not save the email settings.'})
+            return
+        if self.path == '/api/email-test':
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                if not 0 < length <= 128:
+                    raise ValueError('Invalid request size.')
+                data = json.loads(self.rfile.read(length))
+                if data != {}:
+                    raise ValueError('Invalid test request.')
+            except (ValueError, TypeError):
+                self.json_reply(400, {'message': 'Invalid test request.'})
+                return
+            if not load_email_settings(self.server.email_config_path)['configured']:
+                self.json_reply(400, {'message': 'Save the Gmail sender, app password and recipient first.'})
+                return
+            sent = send_slot_email('This is a test email from your Spain TIE appointment monitor. '
+                                   'Slot alerts will be sent here.', self.server.email_config_path,
+                                   subject='Spain TIE monitor: test alert')
+            if sent:
+                self.json_reply(200, {'message': 'Test email sent. Check the recipient inbox.'})
+            else:
+                self.json_reply(502, {'message': 'Gmail did not accept the email. Check the app password and sender address.'})
+            return
+        if self.path == '/api/sms-code':
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                if not 0 < length <= 128:
+                    raise ValueError('Invalid SMS code size.')
+                data = json.loads(self.rfile.read(length))
+                if not isinstance(data, dict) or set(data) != {'code'}:
+                    raise ValueError('Invalid SMS code.')
+                write_sms_code(self.server.runtime / 'sms-code.json', data['code'])
+                self.json_reply(200, {'message': 'SMS code sent to the original ICP tab.'})
+            except (ValueError, TypeError):
+                self.json_reply(400, {'message': 'Enter the 4–12 character SMS verification code.'})
+            except OSError:
+                self.json_reply(503, {'message': 'Could not save the SMS code. Please try again.'})
             return
         if self.path != '/api/control':
             self.send_error(404)
@@ -1274,7 +1413,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if not 0 < length <= 128:
                 raise ValueError('Invalid command size.')
             data = json.loads(self.rfile.read(length))
-            actions = {'start', 'stop', 'check', 'open-proxy', 'location', 'booking-browser', 'release-slot-pause', 'disable-proxy', 'enable-proxy', 'reset-countdowns', 'reset-quarantine'}
+            actions = {'start', 'start-single', 'stop', 'check', 'open-proxy', 'location', 'booking-browser', 'release-slot-pause', 'disable-proxy', 'enable-proxy', 'reset-countdowns', 'reset-quarantine'}
             if not isinstance(data, dict) or set(data) - {'action', 'port', 'mode'} or data.get('action') not in actions:
                 raise ValueError('Invalid command.')
             if data.get('action') == 'location' and data.get('mode') not in LOCATION_MODES:
@@ -1304,7 +1443,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         origin = self.request_origin()
         path = urlsplit(self.path).path
-        navigation = (origin is not None and origin == self.server.tailnet_origin and path in {'/', '/booking', '/proxies'}
+        navigation = (origin is not None and origin == self.server.tailnet_origin and path in {'/', '/booking', '/proxies', '/clients'}
                       and self.headers.get('Sec-Fetch-Mode') == 'navigate'
                       and self.headers.get('Sec-Fetch-Dest') == 'document')
         if (origin is None or self.headers.get('Origin', origin) != origin
@@ -1320,7 +1459,31 @@ class DashboardHandler(BaseHTTPRequestHandler):
         assets.update({'/proxies': ('proxies.html', 'text/html; charset=utf-8'),
                        '/proxies.js': ('proxies.js', 'text/javascript; charset=utf-8'),
                        '/proxies.css': ('proxies.css', 'text/css; charset=utf-8')})
+        assets.update({'/settings': ('settings.html', 'text/html; charset=utf-8'),
+                       '/settings.js': ('settings.js', 'text/javascript; charset=utf-8'),
+                       '/settings.css': ('settings.css', 'text/css; charset=utf-8')})
+        assets.update({'/clients': ('clients.html', 'text/html; charset=utf-8'),
+                       '/clients.js': ('clients.js', 'text/javascript; charset=utf-8'),
+                       '/clients.css': ('clients.css', 'text/css; charset=utf-8')})
         try:
+            if path == '/api/clients':
+                if not secrets.compare_digest(self.headers.get('X-Dashboard-Token', ''), self.server.token):
+                    self.send_error(403)
+                    return
+                self.json_reply(200, self.server.clients.view())
+                return
+            if path == '/api/email-settings':
+                if not secrets.compare_digest(self.headers.get('X-Dashboard-Token', ''), self.server.token):
+                    self.send_error(403)
+                    return
+                self.json_reply(200, load_email_settings(self.server.email_config_path))
+                return
+            if path == '/api/schedule-settings':
+                if not secrets.compare_digest(self.headers.get('X-Dashboard-Token', ''), self.server.token):
+                    self.send_error(403)
+                    return
+                self.json_reply(200, read_schedule_settings(self.server.runtime))
+                return
             if path == '/api/proxy-history':
                 identifiers = parse_qs(urlsplit(self.path).query).get('port', [])
                 known = set(self.server.control.configured()) | set(read_health(self.server.runtime).get('proxies', {}))
@@ -1377,13 +1540,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
         pass
 
 
-def make_server(runtime, port=8766, *, tailnet_origin=None, shared_database=None):
+def make_server(runtime, port=8766, *, tailnet_origin=None, shared_database=None, settings=None):
     if tailnet_origin is not None and not re.fullmatch(r'https?://[a-z0-9-]+\.[a-z0-9-]+\.ts\.net', tailnet_origin):
         raise ValueError('Expected a Tailscale Serve origin such as https://dashboard.tail1234.ts.net')
     server = ThreadingHTTPServer(('127.0.0.1', port), DashboardHandler)
     server.runtime = Path(runtime)
-    server.control = MonitorControl(runtime, shared_database=shared_database)
+    server.control = MonitorControl(runtime, shared_database=shared_database, settings=settings)
     server.shared_database = shared_database
+    server.clients = ClientRoster(ROOT / 'applicants.json', shared_database)
+    server.email_config_path = ROOT / 'smtp.json'
     server.token = secrets.token_urlsafe(32)
     server.tailnet_origin = tailnet_origin
     return server
@@ -1396,7 +1561,7 @@ def watch_monitor(control, stop):
             if (runtime / 'monitor.pid').is_file():
                 with (runtime / 'notifications.lock').open('a') as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    check_alerts(runtime, read_health(runtime), control.owned_pid() is not None, time.time())
+                    check_alerts(runtime, time.time())
         except BlockingIOError:
             pass
         except (OSError, ValueError, TypeError, KeyError):
@@ -1404,28 +1569,38 @@ def watch_monitor(control, stop):
         stop.wait(5)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--runtime-dir', type=Path, default=ROOT / 'tmp/proxy-monitor-madrid')
-    parser.add_argument('--port', type=int, default=8766)
-    parser.add_argument('--tailnet-origin', help='Allow the exact private Tailscale Serve origin')
-    args = parser.parse_args()
+def serve_dashboard(runtime, port, *, settings, shared_database, tailnet_origin=None, open_browser=False):
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
-    try:
-        server = make_server(args.runtime_dir, args.port, tailnet_origin=args.tailnet_origin,
-                             shared_database=SharedDatabase.configured())
-    except (ValueError, OSError) as error:
-        parser.error(str(error))
+    initialize_location(runtime, settings.get('province', 'Barcelona'))
+    server = make_server(runtime, port, tailnet_origin=tailnet_origin,
+                         shared_database=shared_database, settings=settings)
     stop = threading.Event()
     threading.Thread(target=watch_monitor, args=(server.control, stop), daemon=True).start()
-    logging.info('Dashboard available at http://127.0.0.1:%s', server.server_port)
+    url = f'http://127.0.0.1:{server.server_port}'
+    logging.info('Dashboard available at %s', url)
     try:
+        if open_browser:
+            webbrowser.open(url)
         server.serve_forever()
     except KeyboardInterrupt:
         logging.info('Dashboard stopped')
     finally:
         stop.set()
         server.server_close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--runtime-dir', type=Path)
+    parser.add_argument('--port', type=int, default=8766)
+    parser.add_argument('--tailnet-origin', help='Allow the exact private Tailscale Serve origin')
+    args = parser.parse_args()
+    try:
+        settings = read_monitor_config()
+        serve_dashboard(args.runtime_dir or monitor_runtime(settings), args.port, settings=settings,
+                        shared_database=SharedDatabase.configured(), tailnet_origin=args.tailnet_origin)
+    except (ValueError, OSError) as error:
+        parser.error(str(error))
 
 
 if __name__ == '__main__':

@@ -4,6 +4,18 @@ let menuParked = false;
 const phase = IcpMonitor.flowPhase(location.href);
 const startedAt = Date.now();
 const documentToken = globalThis.crypto?.randomUUID?.() || `${startedAt}-${Math.random()}`;
+let cookieBannerDismissed = false;
+function dismissCookieBanner() {
+  if (cookieBannerDismissed) return;
+  const bar = document.querySelector?.("#cookie-law-info-bar");
+  if (!bar || unavailableByMarkup(bar) || typeof document.querySelectorAll !== "function") return;
+  const buttons = document.querySelectorAll("#cookie-law-info-bar a, #cookie-law-info-bar button, #cookie-law-info-bar input");
+  const accept = [...buttons].find(control => !unavailableByMarkup(control) &&
+    /^(acepto|accept)/i.test((control.value || control.textContent || "").trim()));
+  if (!accept) return;
+  cookieBannerDismissed = true;
+  accept.click();
+}
 chrome.runtime.onMessage?.addListener((message, sender, respond) => {
   if (sender.id === chrome.runtime.id && message.type === "current-document") respond({documentToken});
 });
@@ -35,7 +47,9 @@ if (phase === "menu") {
       respond({submitted: canSubmit});
       if (canSubmit) {
         menuParked = false;
-        document.querySelector(controls.menu).click();
+        const control = document.querySelector(controls.menu);
+        if (message.trustedInput === true) movePointer(control, false).then(() => control.click());
+        else control.click();
       }
     }
   });
@@ -65,6 +79,18 @@ function choose(selector, matches) {
   const {select, option} = options[0];
   select.value = option.value;
   select.dispatchEvent(new Event("change", {bubbles: true}));
+  return {select, option};
+}
+
+function keepChoice(choice) {
+  if (!choice || choice.select?.isConnected === false) return false;
+  const {select, option} = choice;
+  if (select.value === option.value) return true;
+  // ICP's onchange scripts can rebuild the procedure dropdown and clear the
+  // selection. Re-apply it before submitting the form.
+  select.value = option.value;
+  select.dispatchEvent(new Event("change", {bubbles: true}));
+  return select.value === option.value;
 }
 function fill(selector, value) {
   const field = document.querySelector(selector);
@@ -72,6 +98,26 @@ function fill(selector, value) {
   field.value = value;
   field.dispatchEvent(new Event("input", {bubbles: true}));
   field.dispatchEvent(new Event("change", {bubbles: true}));
+}
+const humanSleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+function humanPause(milliseconds) {
+  return humanSleep(Math.max(0, Math.round(milliseconds * (0.8 + Math.random() * 0.4))));
+}
+async function typeLike(field, value, delayMs = 95) {
+  if (!field) throw new Error("missing_control");
+  field.focus?.();
+  field.value = "";
+  field.dispatchEvent(new Event("input", {bubbles: true}));
+  for (const character of String(value)) {
+    field.value += character;
+    field.dispatchEvent(new Event("input", {bubbles: true}));
+    if (typeof KeyboardEvent !== "undefined") {
+      field.dispatchEvent(new KeyboardEvent("keyup", {bubbles: true, key: character}));
+    }
+    await humanSleep(Math.max(15, Math.round(delayMs * (0.6 + Math.random() * 0.8))));
+  }
+  field.dispatchEvent(new Event("change", {bubbles: true}));
+  return field;
 }
 function verifyOffice() {
   const office = document.querySelector("#sede");
@@ -194,37 +240,88 @@ function bookingEvidence() {
   return officeCount || sortedDates.length || sortedTimes.length
     ? {officeCount, dates: sortedDates, times: sortedTimes} : null;
 }
+function pointerPoint(target) {
+  const rect = target.getBoundingClientRect();
+  if (!rect || !rect.width || !rect.height) return null;
+  const x = Math.round(rect.left + rect.width * (0.35 + Math.random() * 0.3));
+  const y = Math.round(rect.top + rect.height * (0.35 + Math.random() * 0.3));
+  const width = typeof globalThis.innerWidth === "number" ? globalThis.innerWidth : Infinity;
+  const height = typeof globalThis.innerHeight === "number" ? globalThis.innerHeight : Infinity;
+  if (x < 0 || y < 0 || x > width || y > height) return null;
+  if (typeof document.elementFromPoint === "function") {
+    const hit = document.elementFromPoint(x, y);
+    if (!hit) return null;
+    if (hit !== target && !target.contains?.(hit) && !hit.contains?.(target)) {
+      const control = hit.closest?.("a,button,input,select,textarea,label");
+      if (control && control !== target && !target.contains?.(control) && !control.contains?.(target)) return null;
+    }
+  }
+  return {x, y};
+}
+async function movePointer(target, click = false) {
+  if (!target || typeof target.getBoundingClientRect !== "function") return false;
+  let point = null;
+  for (let attempt = 0; attempt < 4 && !point; attempt++) {
+    // Use an instant scroll: ICP's CSS smooth scrolling moved the page under
+    // the pointer and the click landed on an unrelated anchor.
+    target.scrollIntoView?.({block: "center", behavior: "instant"});
+    point = pointerPoint(target);
+    if (!point) await new Promise(resolve => setTimeout(resolve, 80));
+  }
+  if (!point) return false;
+  try {
+    const response = await chrome.runtime.sendMessage({type: "pointer", x: point.x, y: point.y, click});
+    return response?.done === true;
+  } catch { return false; }
+}
 async function act(response) {
   if (phase === "menu" && response.park === true) { menuParked = true; return; }
   if (response.action !== phase) return;
-  if (response.beforeMs) await new Promise(resolve => setTimeout(resolve, response.beforeMs));
+  const trusted = response.trustedInput === true;
+  let procedureChoice = null;
+  const enter = async (selector, value) => {
+    const field = document.querySelector(selector);
+    if (!field) throw new Error("missing_control");
+    if (trusted) await movePointer(field, false);
+    if (response.typeDelayMs) await typeLike(field, value, response.typeDelayMs);
+    else fill(selector, value);
+  };
+  if (response.beforeMs) await humanPause(response.beforeMs);
   if (phase === "province") choose("#form", option => option.textContent.trim() === response.province);
   if (phase === "procedure") {
     verifyOffice();
-    choose(PROCEDURES, option => /TOMA DE HUELLAS|FINGERPRINTING/i.test(option.textContent));
+    procedureChoice = choose(PROCEDURES, option => /TOMA DE HUELLAS|FINGERPRINTING/i.test(option.textContent));
   }
   if (phase === "identity") {
     const nie = document.querySelector("#rdbTipoDocNie");
     if (!nie || nie.disabled || nie.type !== "radio") throw new Error("missing_control");
+    if (!nie.checked && trusted) await movePointer(nie, false);
     if (!nie.checked) nie.click();
     if (!nie.checked) throw new Error("unexpected_document_type");
-    fill("#txtIdCitado", response.applicant.nie);
-    fill("#txtDesCitado", response.applicant.name);
+    await enter("#txtIdCitado", response.applicant.nie);
+    await enter("#txtDesCitado", response.applicant.name);
+    const country = document.querySelector("#txtPaisNac");
+    if (trusted && country) await movePointer(country);
     choose("#txtPaisNac", option => option.textContent.trim().toUpperCase() === response.applicant.nationality.toUpperCase());
     const year = document.querySelector("#txtAnnoNac");
     if (year && !year.disabled) {
       const birthYear = response.applicant.birth_year;
       if (!birthYear && (year.required || year.getAttribute("aria-required") === "true")) throw new Error("missing_birth_year");
       if (birthYear) {
-        if (year.tagName === "SELECT") choose("#txtAnnoNac", option => option.value === birthYear);
-        else fill("#txtAnnoNac", birthYear);
+        if (year.tagName === "SELECT") {
+          if (trusted) await movePointer(year);
+          choose("#txtAnnoNac", option => option.value === birthYear);
+        } else await enter("#txtAnnoNac", birthYear);
       }
     }
   }
   const button = {province: "#btnAceptar", procedure: "#btnAceptar", information: "#btnEntrar",
     identity: "#btnEnviar", menu: "#btnEnviar"}[phase];
-  if (response.delayMs) await new Promise(resolve => setTimeout(resolve, response.delayMs));
-  if (phase === "procedure") verifyOffice();
+  if (response.delayMs) await humanPause(response.delayMs);
+  if (phase === "procedure") {
+    verifyOffice();
+    if (!keepChoice(procedureChoice)) throw new Error("form_action_failed");
+  }
   if (phase === "identity" && !document.querySelector("#rdbTipoDocNie")?.checked) throw new Error("unexpected_document_type");
   if (button) {
     const control = document.querySelector(button);
@@ -235,29 +332,39 @@ async function act(response) {
     if (phase === "menu" && bookingText(control.value || control.innerText || control.textContent) !== "SOLICITAR CITA") {
       throw new Error("missing_option");
     }
+    if (trusted) await movePointer(control, false);
     control.click();
   }
 }
 function resultStylesReady() {
-  if (document.readyState === "loading" || document.readyState === "interactive") return false;
-  return [...document.querySelectorAll('link[rel~="stylesheet" i][href]')].every(link =>
-    link.sheet || link.disabled || link.relList.contains("alternate"));
+  return document.readyState !== "loading";
 }
+const READY_WAIT_MS = 55000;
 async function inspect() {
   if (reported) return;
   const text = document.body?.innerText || "";
-  const ready = phase === "result" ? resultStylesReady() : controls[phase] && document.querySelector(controls[phase]);
+  const normalized = normalizedPage(text);
+  const rateLimited = /\bTOO MANY REQUESTS\b|\bDEMASIADAS SOLICITUDES\b/.test(normalized);
+  const control = phase === "result" ? null : controls[phase] && document.querySelector(controls[phase]);
+  const missingControl = phase !== "result" && !control;
+  const resultOnFormPage = missingControl && IcpMonitor.hasNoSlotsResult(normalized) &&
+    ["province", "procedure", "information", "identity", "menu"].includes(phase);
+  const ready = !rateLimited && (phase === "result" ? resultStylesReady() : !!control);
   const blocked = phase !== "result" && /REQUEST REJECTED|REQUESTED URL WAS REJECTED|INTRUSION PREVENTION/i.test(text);
-  if (!blocked && !ready && Date.now() - startedAt < 20000) return;
+  if (!rateLimited && !blocked && !ready && !resultOnFormPage && Date.now() - startedAt < READY_WAIT_MS) return;
   const evidence = phase === "result" && ready ? bookingEvidence() : null;
   const bookingStep = evidence && typeof IcpBooking !== "undefined" ? IcpBooking.stage() : null;
-  const kind = blocked ? "blocked" : !ready ? "attention" : phase === "result" ? IcpMonitor.classify({url: location.href, text,
-    identityForm: !!document.querySelector("#txtIdCitado"),
-    procedureForm: !!document.querySelector(PROCEDURES),
-    bookingControls: !!evidence,
-  }) : "form";
-  if (kind === "attention" && Date.now() - startedAt < 20000) return;
-  const failureReason = kind === "attention" ? formFailure(text) : null;
+  const kind = rateLimited ? "attention" : blocked ? "blocked" :
+    resultOnFormPage ? IcpMonitor.classify({url: location.href, text, missingControls: true,
+      identityForm: !!document.querySelector("#txtIdCitado"),
+      procedureForm: !!document.querySelector(PROCEDURES)}) :
+    !ready ? "attention" : phase === "result" ? IcpMonitor.classify({url: location.href, text,
+      identityForm: !!document.querySelector("#txtIdCitado"),
+      procedureForm: !!document.querySelector(PROCEDURES),
+      bookingControls: !!evidence,
+    }) : "form";
+  if (!rateLimited && kind === "attention" && Date.now() - startedAt < READY_WAIT_MS) return;
+  const failureReason = rateLimited ? "rate_limited" : kind === "attention" ? formFailure(text) : null;
   const identifier = kind === "blocked" || failureReason === "access_denied" ? supportId(text) : null;
   reported = true;
   try {
@@ -282,7 +389,7 @@ let inspectionQueued = false;
 function queueInspect() {
   if (inspectionQueued || reported) return;
   inspectionQueued = true;
-  Promise.resolve().then(() => { inspectionQueued = false; inspect(); });
+  Promise.resolve().then(() => { inspectionQueued = false; dismissCookieBanner(); inspect(); });
 }
 if (typeof MutationObserver !== "undefined" && document.documentElement) {
   new MutationObserver(queueInspect).observe(document.documentElement, {childList: true, subtree: true,
@@ -291,15 +398,24 @@ if (typeof MutationObserver !== "undefined" && document.documentElement) {
 if (!phase && /\/(?:acVerFormulario|acVerificaSede|acOfertarCita|acVerificarCita|acGrabarCita)(?:;|$)/.test(location.pathname)) {
   reported = true;
   const continueBooking = async () => {
-    const step = IcpBooking.stage();
-    if (!step) {
-      if (/\/(?:acVerificaSede|acVerificarCita|acGrabarCita)(?:;|$)/.test(location.pathname)) {
-        await chrome.runtime.sendMessage({type: "booking-outcome", selected: false, documentToken});
+    for (let attempt = 0; attempt < 90; attempt++) {
+      const step = IcpBooking.stage();
+      if (!step) {
+        if (/\/(?:acVerificaSede|acVerificarCita|acGrabarCita)(?:;|$)/.test(location.pathname)) {
+          await chrome.runtime.sendMessage({type: "booking-outcome", selected: false, documentToken});
+        }
+        return;
       }
+      const response = await chrome.runtime.sendMessage({type: "booking-step", step, documentToken});
+      if (!response?.booking) return;
+      if (step === "sms" && response.booking.smsWait) {
+        await humanSleep(response.booking.retryAfterMs || 3000);
+        continue;
+      }
+      await IcpBooking.prepare(step, response.booking);
       return;
     }
-    const response = await chrome.runtime.sendMessage({type: "booking-step", step, documentToken});
-    if (response?.booking) await IcpBooking.prepare(step, response.booking);
+    await chrome.runtime.sendMessage({type: "booking-outcome", selected: false, documentToken});
   };
   const run = () => continueBooking().catch(() => console.warn("Continue booking manually in the ICP tab."));
   if (document.readyState === "complete") run();
@@ -310,4 +426,5 @@ if (!phase && /\/(?:acVerFormulario|acVerificaSede|acOfertarCita|acVerificarCita
 if (phase === "result" && document.readyState !== "complete") {
   globalThis.addEventListener?.("load", queueInspect, {once: true});
 }
+dismissCookieBanner();
 setInterval(inspect, 2000);
