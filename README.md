@@ -39,6 +39,16 @@ python3 proxy_monitor.py --status --runtime-dir tmp/proxy-monitor-madrid
 
 Set `ICP_BROWSER_BINARY` instead of `--browser` to choose a browser path permanently.
 
+## Desktop app (optional)
+
+Requires Rust (`curl https://sh.rustup.rs -sSf | sh`).
+
+```bash
+./run-desktop
+```
+
+Builds a small native window that starts the dashboard and opens it. Linux also needs WebKitGTK (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`) plus the Chrome libraries above.
+
 ## Dashboard pages
 
 - **http://127.0.0.1:8766** — start/stop the monitor, live proxy progress and results

@@ -114,7 +114,7 @@ def report_linux_libraries(binary):
     raise SystemExit('Install the missing Chrome libraries and run again.')
 
 
-def open_existing_dashboard():
+def open_existing_dashboard(open_browser=True):
     connection = http.client.HTTPConnection('127.0.0.1', 8766, timeout=2)
     try:
         connection.request('GET', '/')
@@ -126,7 +126,8 @@ def open_existing_dashboard():
     finally:
         connection.close()
     print('Dashboard available at http://127.0.0.1:8766')
-    webbrowser.open('http://127.0.0.1:8766')
+    if open_browser:
+        webbrowser.open('http://127.0.0.1:8766')
     return True
 
 
@@ -134,10 +135,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--browser', type=Path, help='Use an existing Chrome for Testing or Chromium executable')
     parser.add_argument('--check', action='store_true', help='Verify setup without opening the dashboard')
+    parser.add_argument('--no-browser', action='store_true', help='Serve the dashboard without opening a browser tab')
     args = parser.parse_args()
     if sys.platform not in {'darwin', 'linux'} or sys.version_info < (3, 10):
         parser.error('Use Python 3.10 or later on macOS or Linux.')
-    if not args.check and not args.browser and open_existing_dashboard():
+    if not args.check and not args.browser and open_existing_dashboard(open_browser=not args.no_browser):
         return
     from monitor_settings import MIN_CHECK_INTERVAL_SECONDS, monitor_runtime, read_location
 
@@ -176,7 +178,7 @@ def main():
     from monitor_dashboard import serve_dashboard
 
     serve_dashboard(runtime, 8766, settings={'browser': str(binary)},
-                    shared_database=database, open_browser=True)
+                    shared_database=database, open_browser=not args.no_browser)
 
 
 if __name__ == '__main__':

@@ -31,3 +31,7 @@ webshare-health.txt
 
 # Firestore service-account credentials. Never commit.
 firestore-service-account.json
+
+# Rust desktop wrapper build output.
+desktop/target/
+desktop/gen/

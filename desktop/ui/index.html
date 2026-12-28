@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Spain Cita Monitor</title>
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body { display: grid; place-items: center; background: #0f172a; color: #e2e8f0;
+      font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    main { max-width: 520px; padding: 32px; text-align: center; }
+    h1 { font-size: 20px; margin: 0 0 12px; }
+    p { margin: 8px 0; color: #94a3b8; }
+    .spinner { width: 28px; height: 28px; margin: 0 auto 20px; border-radius: 50%;
+      border: 3px solid #334155; border-top-color: #14b8a6; animation: spin 0.9s linear infinite; }
+    #error { display: none; margin-top: 20px; padding: 12px; border-radius: 8px;
+      background: #7f1d1d; color: #fee2e2; white-space: pre-wrap; text-align: left; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="spinner" id="spinner"></div>
+    <h1 id="title">Starting Spain Cita Monitor…</h1>
+    <p id="detail">Launching the dashboard on http://127.0.0.1:8766. The first run installs dependencies and downloads Chrome for Testing, so it can take a few minutes.</p>
+    <div id="error"></div>
+  </main>
+  <script>
+    window.showError = message => {
+      document.getElementById('spinner').style.display = 'none';
+      document.getElementById('title').textContent = 'The dashboard could not be started';
+      document.getElementById('detail').textContent = 'Run ./run-monitor --check in the project folder to see the problem.';
+      const box = document.getElementById('error');
+      box.textContent = message;
+      box.style.display = 'block';
+    };
+  </script>
+</body>
+</html>
