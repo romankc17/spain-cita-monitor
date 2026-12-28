@@ -14,13 +14,19 @@ sudo apt-get install -y unzip libnss3 libatk1.0-0 libatk-bridge2.0-0 libgbm1 lib
   libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 libcups2 libpango-1.0-0 libcairo2 libatspi2.0-0 libxfixes3
 ```
 
-## Run on the main computer
+## Run
+
+1. Clone the repository and go to the project folder.
+2. Put `firestore-service-account.json` in the project root if you have it (private, mode `600`). Without it the monitor runs on local SQLite only.
+3. Run:
 
 ```bash
 ./run-monitor
 ```
 
 The launcher creates `.venv`, installs `requirements.txt`, downloads Chrome for Testing 157 for your OS/CPU into `tmp/chrome-for-testing-157`, and opens the dashboard at **http://127.0.0.1:8766**. On Linux, start it from a graphical desktop session (X11 or Wayland, `DISPLAY`/`WAYLAND_DISPLAY` set); use Xvfb on a headless server.
+
+4. In the dashboard, choose the check location, click **Apply location**, then **Start monitor**.
 
 Useful commands:
 
@@ -33,7 +39,7 @@ python3 proxy_monitor.py --status --runtime-dir tmp/proxy-monitor-madrid
 
 Set `ICP_BROWSER_BINARY` instead of `--browser` to choose a browser path permanently.
 
-Dashboard pages:
+## Dashboard pages
 
 - **http://127.0.0.1:8766** — start/stop the monitor, live proxy progress and results
 - **http://127.0.0.1:8766/proxies** — add, edit and enable/disable proxies
@@ -41,28 +47,21 @@ Dashboard pages:
 - **http://127.0.0.1:8766/booking** — slot preferences and optional one-use booking preparation
 - **http://127.0.0.1:8766/settings** — worker count, check gap and email settings
 
-## Run on another computer
+## Data
 
-Works the same way on macOS or Linux.
-
-1. Clone the repository and copy `firestore-service-account.json` from the main computer into the project root (keep it private, mode `600`).
-2. Run `./run-monitor` and open http://127.0.0.1:8766.
-3. Choose the check location, click **Apply location**, then **Start monitor**.
-
-Both computers share the same data through Firestore (project `spain-cita-monitor`):
+Computers using the same `firestore-service-account.json` share data through Firestore (project `spain-cita-monitor`):
 
 - Firestore: proxies, clients (with rotation cursor), booking preferences
 - Local SQLite (`tmp/spain-monitor.sqlite3`): scheduler state, cooldowns, logs
 
-Missing Firestore data is seeded once from local files. Restart runners after changing proxies or credentials.
+Missing Firestore data is seeded once from local files. Restart the monitor after changing proxies or credentials.
 
 ## Notes
 
 - `firestore-service-account.json`, `smtp.json` and personal data files are Git-ignored.
-- Without `firestore-service-account.json` the monitor runs on local SQLite only.
 - Settings (location, workers, gap, proxies, clients, booking) are changed in the dashboard; no config file is needed.
 - `SPAIN_FIRESTORE_CREDENTIALS` overrides the Firestore key path; `SPAIN_SQLITE_PATH` forces local SQLite only.
-- A possible slot pauses the shared pool until you release it from the Booking page on the computer that found it.
+- A possible slot pauses the shared pool until you release it from the Booking page.
 - See [docs/shared-firestore.md](docs/shared-firestore.md) for shared setup details.
 
 ## Tests
