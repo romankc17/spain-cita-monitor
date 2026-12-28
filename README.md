@@ -46,8 +46,9 @@ Missing Firestore data is seeded once from local files. Restart runners after ch
 
 ## Notes
 
-- `firestore-service-account.json`, `monitor.config.json`, `smtp.json` and personal data files are Git-ignored.
+- `firestore-service-account.json`, `smtp.json` and personal data files are Git-ignored.
 - Without `firestore-service-account.json` the monitor runs on local SQLite only.
+- Settings (location, workers, gap, proxies, clients, booking) are changed in the dashboard; no config file is needed.
 - `SPAIN_FIRESTORE_CREDENTIALS` overrides the Firestore key path; `SPAIN_SQLITE_PATH` forces local SQLite only.
 - A possible slot pauses the shared pool until you release it from the Booking page on the computer that found it.
 - See [docs/shared-firestore.md](docs/shared-firestore.md) for shared setup details.

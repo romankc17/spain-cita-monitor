@@ -15,13 +15,8 @@ DEFAULT_SCHEDULE_SETTINGS = {'workers': 5, 'gapSeconds': 20}
 SESSION_PROXY_HOSTS = {'isp.decodo.com', 'es.decodo.com', 'geo.g-w.info', 'pr.oxylabs.io', 'proxy.soax.com'}
 
 
-MONITOR_CONFIG = Path(__file__).resolve().with_name('monitor.config.json')
-
-
-def monitor_runtime(settings):
-    root = MONITOR_CONFIG.parent
-    if settings.get('runtime_dir'):
-        return (root / Path(settings['runtime_dir']).expanduser()).resolve()
+def monitor_runtime():
+    root = Path(__file__).resolve().parent
     # Reuse existing profiles, cooldowns and history when upgrading.
     for name in ('monitor', 'proxy-monitor-madrid', 'proxy-monitor-barcelona'):
         directory = root / 'tmp' / name
@@ -41,27 +36,6 @@ def runtime_province(directory):
     # The original province identifies old log records and saved browser profiles.
     marker = directory / 'province.txt'
     return marker.read_text().strip() if marker.exists() else 'Madrid'
-
-
-def read_monitor_config():
-    try:
-        settings = json.loads(MONITOR_CONFIG.read_text())
-    except FileNotFoundError:
-        return {}
-    except (json.JSONDecodeError, UnicodeError):
-        raise ValueError('Invalid JSON in monitor.config.json.') from None
-    if not isinstance(settings, dict) or set(settings) - {'province', 'interval', 'browser', 'runtime_dir'}:
-        raise ValueError('Check the settings in monitor.config.json against monitor.config.example.json.')
-    if settings.get('province', 'Barcelona') not in ('Barcelona', 'Madrid', 'alternate'):
-        raise ValueError('Set province to Barcelona, Madrid or alternate in monitor.config.json.')
-    interval = settings.get('interval', MIN_CHECK_INTERVAL_SECONDS)
-    if type(interval) is not int or interval < MIN_CHECK_INTERVAL_SECONDS:
-        raise ValueError(f'interval must be an integer of at least {MIN_CHECK_INTERVAL_SECONDS} seconds.')
-    for key in ('browser', 'runtime_dir'):
-        value = settings.get(key)
-        if value is not None and (not isinstance(value, str) or not value.strip()):
-            raise ValueError(f'{key} must be a nonempty string or null in monitor.config.json.')
-    return settings
 
 
 def browser_request_path(directory, tag):

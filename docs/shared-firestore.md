@@ -55,27 +55,19 @@ has `roles/datastore.user` on the project. Firestore documents (collection
 Missing documents are seeded once from the local SQLite data and
 `applicants.json`/`proxies.txt`.
 
-Configuration (`monitor.config.json`):
+No configuration file is needed. The dashboard stores the check location in
+`location-settings.json`, worker count and gap in `schedule-settings.json`, and
+all shared data in Firestore.
 
-```json
-{
-  "province": "Barcelona",
-  "interval": 30,
-  "browser": null,
-  "runtime_dir": null
-}
-```
-
-The first dashboard launch uses `province` as the initial location. Choose
-`Barcelona`, `Madrid` or `alternate` for both. The dashboard saves later
-selections in `location-settings.json`.
-
-The interval is in seconds per proxy, with a minimum of 30. Leave `browser`
-as `null` for automatic Chrome for Testing setup, or supply an executable
-path. New installations use `tmp/monitor` for both cities. Existing installations
-reuse their `tmp/proxy-monitor-madrid` or `tmp/proxy-monitor-barcelona` directory
-to preserve sessions and history. Set `runtime_dir` to choose a specific pool.
-Relative paths start at the project root.
+The first dashboard launch defaults to `Barcelona` as the initial location.
+Choose `Barcelona`, `Madrid` or `alternate` in **Check location** and apply it.
+The per-proxy interval defaults to the 30-second minimum; pacing is controlled
+by the worker count and gap in the dashboard Settings page. Chrome for Testing
+157 is installed automatically into `tmp/chrome-for-testing-157`; pass
+`--browser` or set `ICP_BROWSER_BINARY` for a custom executable. New
+installations use `tmp/monitor` for both cities. Existing installations reuse
+their `tmp/proxy-monitor-madrid` or `tmp/proxy-monitor-barcelona` directory to
+preserve sessions and history; pass `--runtime-dir` to choose another pool.
 
 Open the dashboard with
 

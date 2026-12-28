@@ -24,10 +24,10 @@ def install_dependencies():
                     '--quiet', '-r', str(ROOT / 'requirements.txt')], check=True)
 
 
-def connect(settings):
+def connect():
     from sqlite_database import open_database
 
-    database = open_database(settings)
+    database = open_database()
     database.check()
     print('Connected to the local Spain Monitor database.', flush=True)
     return database
@@ -39,7 +39,7 @@ def install_browser():
     machine = platform.machine().lower()
     arm = machine in {'arm64', 'aarch64'}
     if machine not in {'arm64', 'aarch64', 'x86_64', 'amd64'}:
-        raise SystemExit('Set browser in monitor.config.json to a Chromium executable.')
+        raise SystemExit('Pass --browser or set ICP_BROWSER_BINARY to a Chromium executable.')
     if sys.platform == 'darwin':
         target = 'mac-arm64' if arm else 'mac-x64'
         executable = 'Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'
@@ -53,7 +53,7 @@ def install_browser():
         return binary
     destination.mkdir(parents=True, exist_ok=True)
     if (destination / folder).exists():
-        raise SystemExit('Incomplete Chrome installation. Set browser in monitor.config.json.')
+        raise SystemExit('Incomplete Chrome installation. Pass --browser or set ICP_BROWSER_BINARY.')
     print(f'Downloading Chrome for Testing 157 for {target}…', flush=True)
     catalog = 'https://googlechromelabs.github.io/chrome-for-testing/latest-versions-per-milestone-with-downloads.json'
     response = requests.get(catalog, timeout=30)
@@ -104,22 +104,13 @@ def main():
         parser.error('Use Python 3.10 or later on macOS or Linux.')
     if not args.check and not args.browser and open_existing_dashboard():
         return
-    from monitor_settings import (MIN_CHECK_INTERVAL_SECONDS, MONITOR_CONFIG, monitor_runtime,
-                                  read_location, read_monitor_config)
+    from monitor_settings import MIN_CHECK_INTERVAL_SECONDS, monitor_runtime, read_location
 
     os.umask(0o077)
-    if not MONITOR_CONFIG.exists():
-        with MONITOR_CONFIG.open('x') as stream:
-            stream.write((ROOT / 'monitor.config.example.json').read_text())
-    MONITOR_CONFIG.chmod(0o600)
-    try:
-        settings = read_monitor_config()
-    except ValueError as error:
-        parser.error(str(error))
-    default = settings.get('province', 'Barcelona')
-    interval = settings.get('interval', MIN_CHECK_INTERVAL_SECONDS)
-    runtime = monitor_runtime(settings)
-    browser = args.browser or settings.get('browser') or os.environ.get('ICP_BROWSER_BINARY')
+    default = 'Barcelona'
+    interval = MIN_CHECK_INTERVAL_SECONDS
+    runtime = monitor_runtime()
+    browser = args.browser or os.environ.get('ICP_BROWSER_BINARY')
     install_dependencies()
     os.chdir(ROOT)
     from proxy_monitor import browser_binary
@@ -127,7 +118,7 @@ def main():
     location = read_location(runtime, default)
     label = 'Madrid + Barcelona' if location == 'alternate' else location
     print(f'Check location: {label}. Runtime directory: {runtime}', flush=True)
-    database = connect(settings)
+    database = connect()
     try:
         binary = browser_binary(browser or install_browser())
     except ValueError as error:
@@ -146,7 +137,7 @@ def main():
         raise SystemExit('Start the monitor from a Linux desktop session.')
     from monitor_dashboard import serve_dashboard
 
-    serve_dashboard(runtime, 8766, settings={**settings, 'browser': str(binary)},
+    serve_dashboard(runtime, 8766, settings={'browser': str(binary)},
                     shared_database=database, open_browser=True)
 
 

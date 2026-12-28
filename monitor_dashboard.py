@@ -27,7 +27,7 @@ from booking_preferences import prepare_once, read_booking, write_preferences
 from cita_monitor import load_email_settings, save_email_settings, send_slot_email
 from client_roster import ClientRoster
 from notification_bridge import write_sms_code
-from monitor_settings import (initialize_location, lock_proxy_settings, monitor_runtime, read_monitor_config, read_schedule_settings,
+from monitor_settings import (initialize_location, lock_proxy_settings, monitor_runtime, read_schedule_settings,
                               runtime_province, write_schedule_settings)
 from sqlite_database import open_database
 from monitor_alerts import alert_status, check_alerts, public_evidence, read_json
@@ -1570,7 +1570,8 @@ def watch_monitor(control, stop):
         stop.wait(5)
 
 
-def serve_dashboard(runtime, port, *, settings, shared_database, tailnet_origin=None, open_browser=False):
+def serve_dashboard(runtime, port, *, settings=None, shared_database, tailnet_origin=None, open_browser=False):
+    settings = settings or {}
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
     initialize_location(runtime, settings.get('province', 'Barcelona'))
     server = make_server(runtime, port, tailnet_origin=tailnet_origin,
@@ -1597,8 +1598,7 @@ def main():
     parser.add_argument('--tailnet-origin', help='Allow the exact private Tailscale Serve origin')
     args = parser.parse_args()
     try:
-        settings = read_monitor_config()
-        serve_dashboard(args.runtime_dir or monitor_runtime(settings), args.port, settings=settings,
+        serve_dashboard(args.runtime_dir or monitor_runtime(), args.port,
                         shared_database=open_database(), tailnet_origin=args.tailnet_origin)
     except (ValueError, OSError) as error:
         parser.error(str(error))

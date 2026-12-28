@@ -28,7 +28,6 @@ tmp/
 *.log
 webshare-health.txt
 
-monitor.config.json
 
 # Firestore service-account credentials. Never commit.
 firestore-service-account.json
