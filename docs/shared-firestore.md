@@ -1,7 +1,11 @@
 # Shared monitor database
 
-Every participating computer connects to the same Supabase Postgres project.
-The scheduled runner and dashboard **Check** action use the same database claim.
+Every participating computer connects to the same Firestore project
+(`spain-cita-monitor`) for shared proxies, clients and booking preferences.
+Scheduler claims, leases and the slot pause stay in each computer's local SQLite
+file (`tmp/spain-monitor.sqlite3`), so the shared scheduler runs on one host.
+
+The scheduled runner and dashboard **Check** action use the same local claim.
 A recurring job is identified by its proxy endpoint and, for providers with
 named sessions, its session username. The scheduler stores a hash of that key.
 The shared scheduler allows one active check across the pool, enforces the
@@ -21,14 +25,6 @@ After reviewing the appointment, use **Release shared pause** to let other runni
 
 ## Configure the computers
 
-The [Spain Monitor project](https://supabase.com/dashboard/project/hsipgvswvoexgszjaowo)
-already has the [scheduler](../supabase/migrations/202612240001_shared_monitor.sql),
-[proxy list](../supabase/migrations/202612240002_shared_proxies.sql),
-[applicant roster](../supabase/migrations/202612240003_shared_applicants.sql)
-and a restricted `spain_runner` login.
-
-For multi-client checks, apply the [client rotation migration](../supabase/migrations/202612250001_client_rotation.sql) once as the database owner. It adds the shared cursor and grants the runner permission to update the roster and cursor on the existing row. The dashboard uses these permissions to save client changes. Each new identity form takes its turn under a row lock.
-
 Use macOS or Linux with Python 3.10 or newer, a graphical desktop and internet
 access. Linux also needs Python's venv package and `unzip` for the browser download.
 Stop any older runner before switching a computer over.
@@ -43,18 +39,30 @@ cd spain-cita-monitor
 To update an existing checkout, stop the runner and run `git switch main`
 followed by `git pull --ff-only`.
 
-Run `./run-monitor` and paste the full restricted database URL at the hidden
-prompt. After verifying the connection, the launcher saves the URL in the
-Git-ignored `monitor.config.json` with mode `600`. Existing installations can
-keep using `.spain-database-url` or a configured `database_url`.
+Copy `firestore-service-account.json` from the main Mac into the project root
+(Git-ignored, mode `600`). The runner reads the service-account key from there,
+or from the path in `SPAIN_FIRESTORE_CREDENTIALS`. The Firestore project is
+`spain-cita-monitor` in `eur3` with the Spark free tier.
+
+The service account `spain-monitor@spain-cita-monitor.iam.gserviceaccount.com`
+has `roles/datastore.user` on the project. Firestore documents (collection
+`monitor`) hold:
+
+- `proxies` — proxy inventory (tag, url, enabled)
+- `applicants` — client roster and its rotation cursor
+- `preferences` — booking preferences and the one-use preparation approval
+
+Missing documents are seeded once from the local SQLite data and
+`applicants.json`/`proxies.txt`.
+
+Configuration (`monitor.config.json`):
 
 ```json
 {
   "province": "Barcelona",
   "interval": 30,
   "browser": null,
-  "runtime_dir": null,
-  "database_url": null
+  "runtime_dir": null
 }
 ```
 
@@ -79,30 +87,14 @@ The launcher opens the existing dashboard or sets up a local dashboard at
 http://127.0.0.1:8766. Use `./run-monitor --check` to verify setup and see the
 saved location. Choose **Check location** and click **Apply location** to
 change cities. Use **Start monitor** and **Stop monitor** to control checks.
-Restart the dashboard after editing the config. When the database is unavailable,
+Restart the dashboard after editing the config. When Firestore is unavailable,
 the runner pauses check dispatch.
 
-Supabase stores the applicant roster, booking preferences, proxy credentials
-and enabled settings. The monitor reads the current roster for each new identity form.
-The monitor reads the list on startup and checks that a proxy is enabled before
+Firestore stores the applicant roster, booking preferences and proxy credentials
+with enabled settings. The monitor reads the current roster for each new identity
+form. The monitor reads the list on startup and checks that a proxy is enabled before
 granting a job. Restart the runners after adding proxies, changing credentials
-or enabling a previously disabled proxy. Browser sessions,
-dashboard categories and logs stay on each computer.
-
-
-## Firestore storage
-
-Shared proxies, clients and booking preferences can live in Firestore (project
-`spain-cita-monitor`) instead of Supabase. The runner reads the service-account
-key from `firestore-service-account.json` in the project root, or from the path
-in `SPAIN_FIRESTORE_CREDENTIALS`. Missing Firestore documents are seeded once
-from the local SQLite data. Scheduler claims, leases and slot pause stay in the
-local SQLite file (`tmp/spain-monitor.sqlite3`). Set `SPAIN_SQLITE_PATH` to
-force local SQLite only.
-
-To set up another computer with Firestore:
-
-1. Clone the repository and install the Python requirements from `requirements.txt` (includes `google-cloud-firestore`).
-2. Copy `firestore-service-account.json` into the project root and set mode `600`.
-3. Run `./run-monitor`, open http://127.0.0.1:8766, choose the check location and click **Start monitor**.
-4. Restart the runner after changing proxies or credentials so it reads the updated Firestore list.
+or enabling a previously disabled proxy. Reads are cached for 15 seconds; writes
+use Firestore transactions. Set `SPAIN_SQLITE_PATH` to use local SQLite only,
+without Firestore. Browser sessions, dashboard categories and logs stay on each
+computer.

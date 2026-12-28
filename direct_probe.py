@@ -63,7 +63,8 @@ def install_probe(extension, worker_name, ignore_local_cooldown=False):
     manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
     worker_path = extension / worker_name
     worker = worker_path.read_text()
-    submit = 'await chrome.tabs.sendMessage(tab.id, {type: "submit-parked-menu"}, {documentId: current.menuDocumentId})'
+    submit = ('await chrome.tabs.sendMessage(tab.id, {type: "submit-parked-menu",\n'
+              '        trustedInput: !!(RUNNER?.sharedBrowser && chrome.debugger)}, {documentId: current.menuDocumentId})')
     if submit not in worker:
         raise ValueError('The prepared-menu submission hook changed')
     worker = worker.replace(submit, 'await captureDirectRequest(tab, current)', 1)

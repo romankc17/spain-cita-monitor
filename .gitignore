@@ -28,8 +28,6 @@ tmp/
 *.log
 webshare-health.txt
 
-# Shared Postgres connection string.
-.spain-database-url
 monitor.config.json
 
 # Firestore service-account credentials. Never commit.

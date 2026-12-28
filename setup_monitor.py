@@ -1,9 +1,7 @@
 """Open the Spain Monitor dashboard on macOS or Linux."""
 
 import argparse
-import getpass
 import http.client
-import json
 import os
 import platform
 import subprocess
@@ -11,13 +9,9 @@ import sys
 import tempfile
 import webbrowser
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parent
 VENV = ROOT / '.venv'
-CERTIFICATE = 'supabase/prod-ca-2021.crt'
-POOLER = 'aws-0-eu-west-1.pooler.supabase.com'
-LOGIN = 'spain_runner.hsipgvswvoexgszjaowo'
 
 
 def install_dependencies():
@@ -31,11 +25,10 @@ def install_dependencies():
 
 
 def connect(settings):
-    from shared_database import open_database
+    from sqlite_database import open_database
 
     database = open_database(settings)
     database.check()
-    os.environ.pop('SPAIN_DATABASE_URL', None)
     print('Connected to the local Spain Monitor database.', flush=True)
     return database
 

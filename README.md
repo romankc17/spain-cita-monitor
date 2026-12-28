@@ -402,7 +402,7 @@ python3 api_handoff_fixture.py --headless
 
 Use `./run-monitor` to open the dashboard or `./run-monitor --check`
 to verify the current settings. Select **Check location**, apply the selection
-and click **Start monitor**. See the [shared setup](docs/shared-supabase.md).
+and click **Start monitor**. See the [shared setup](docs/shared-firestore.md).
 
 ### Standalone command line
 
@@ -776,7 +776,7 @@ If the launcher asks for a database URL, press Enter to use the Firestore key in
 Notes for a second computer:
 - Firestore holds the proxies, clients and booking preferences; SQLite on each computer holds only its own runner state (claims, leases, slot pause). Changes to proxies or clients on any dashboard apply to all computers (reads are cached for 15 seconds), so restart runners after changing proxies or credentials.
 - To use another key file set `SPAIN_FIRESTORE_CREDENTIALS=/path/to/key.json`; to force local SQLite only set `SPAIN_SQLITE_PATH=/path/to/local.sqlite3`.
-- `monitor.config.json`, `firestore-service-account.json` and `smtp.json` are Git-ignored; copy them separately if needed. `.spain-database-url` is only for an older Supabase Postgres setup.
+- `monitor.config.json`, `firestore-service-account.json` and `smtp.json` are Git-ignored; copy them separately if needed.
 - Without `firestore-service-account.json` the computer falls back to local-only SQLite (`tmp/spain-monitor.sqlite3`) and will not share proxies, clients or preferences with the main Mac.
 - A possible slot pauses the shared pool for all computers until you release it from the Booking page on the computer that found it.
 - Do not commit credentials, applicant data or proxy lists.

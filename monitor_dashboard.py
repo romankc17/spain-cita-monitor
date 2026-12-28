@@ -29,7 +29,7 @@ from client_roster import ClientRoster
 from notification_bridge import write_sms_code
 from monitor_settings import (initialize_location, lock_proxy_settings, monitor_runtime, read_monitor_config, read_schedule_settings,
                               runtime_province, write_schedule_settings)
-from shared_database import SharedDatabase
+from sqlite_database import open_database
 from monitor_alerts import alert_status, check_alerts, public_evidence, read_json
 
 ROOT = Path(__file__).resolve().parent
@@ -1599,7 +1599,7 @@ def main():
     try:
         settings = read_monitor_config()
         serve_dashboard(args.runtime_dir or monitor_runtime(settings), args.port, settings=settings,
-                        shared_database=SharedDatabase.configured(), tailnet_origin=args.tailnet_origin)
+                        shared_database=open_database(), tailnet_origin=args.tailnet_origin)
     except (ValueError, OSError) as error:
         parser.error(str(error))
 

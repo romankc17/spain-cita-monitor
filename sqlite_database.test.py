@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from client_roster import ClientRoster, enabled_clients
-from shared_database import open_database
+from sqlite_database import open_database
 from sqlite_database import SQLiteDatabase, proxy_job_key
 
 

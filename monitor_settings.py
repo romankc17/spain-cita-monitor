@@ -50,14 +50,14 @@ def read_monitor_config():
         return {}
     except (json.JSONDecodeError, UnicodeError):
         raise ValueError('Invalid JSON in monitor.config.json.') from None
-    if not isinstance(settings, dict) or set(settings) - {'province', 'interval', 'browser', 'runtime_dir', 'database_url'}:
+    if not isinstance(settings, dict) or set(settings) - {'province', 'interval', 'browser', 'runtime_dir'}:
         raise ValueError('Check the settings in monitor.config.json against monitor.config.example.json.')
     if settings.get('province', 'Barcelona') not in ('Barcelona', 'Madrid', 'alternate'):
         raise ValueError('Set province to Barcelona, Madrid or alternate in monitor.config.json.')
     interval = settings.get('interval', MIN_CHECK_INTERVAL_SECONDS)
     if type(interval) is not int or interval < MIN_CHECK_INTERVAL_SECONDS:
         raise ValueError(f'interval must be an integer of at least {MIN_CHECK_INTERVAL_SECONDS} seconds.')
-    for key in ('browser', 'runtime_dir', 'database_url'):
+    for key in ('browser', 'runtime_dir'):
         value = settings.get(key)
         if value is not None and (not isinstance(value, str) or not value.strip()):
             raise ValueError(f'{key} must be a nonempty string or null in monitor.config.json.')

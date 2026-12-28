@@ -27,7 +27,7 @@ from client_roster import ClientRoster
 from notification_bridge import AlertHandler, make_server
 from proxy_relay import AuthenticatedProxyRelay
 from proxy_ownership import ProxyInUse, ProxyOwnership
-from shared_database import SharedDatabase, proxy_job_key
+from sqlite_database import open_database, proxy_job_key
 from proxy_health import RELIABILITY_FIELDS, SUCCESS_WINDOW_MS, quarantine_deadline, recently_successful, track_reliability
 from monitor_settings import (MIN_CHECK_INTERVAL_SECONDS, SESSION_PROXY_HOSTS, apply_countdown_reset, browser_request_path, countdown_not_before, disabled_marker,
                               lock_proxy_settings, quarantine_reset_path, read_countdown_reset, read_location, read_quarantine_reset, read_schedule_settings,
@@ -1891,12 +1891,12 @@ def main():
         print(json.dumps(snapshot, indent=2))
         return
     try:
-        shared_database = SharedDatabase.configured()
+        shared_database = open_database()
         if args.require_shared and shared_database is None:
             parser.error('Shared database configuration is required')
         if shared_database is not None:
             if args.proxies is not None:
-                parser.error('Shared mode uses the Supabase proxy list. Omit --proxies.')
+                parser.error('Shared mode uses the Firestore proxy list. Omit --proxies.')
             shared_database.check()
             entries = shared_database.monitor_proxies() if args.require_shared else shared_database.read_proxies()
             if not entries:
@@ -1948,7 +1948,7 @@ def run_monitor(*, province, interval, runtime_dir, binary, shared_database, ent
         for proxy, tag in zip(proxies, tags):
             if tag == selected_proxy:
                 if shared_database is not None and manual_proxy and not entries[tags.index(tag)][2]:
-                    raise SystemExit('The selected proxy is disabled in Supabase')
+                    raise SystemExit('The selected proxy is disabled in Firestore')
                 mode = read_location(runtime_dir, province)
                 province = province if mode == 'alternate' else mode
                 if inspect_proxy:
