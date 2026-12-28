@@ -746,6 +746,41 @@ python3 -u cita_monitor.py --interval 300
 
 Continuous mode automatically reads `proxies.txt` when present (or use `--proxies PATH` to choose another file). With five active proxies and `--interval 300`, check starts are A=0s, B=60s, C=120s, D=180s, E=240s, A=300s, B=360s. Each proxy has its own browser and at least 300 seconds between check starts; starts across all proxies are also kept at least 60 seconds apart. Browser startup and slow responses can delay a start, but cannot compress the following gap. The terminal logs `check started` separately from the later result. Unavailable proxies keep their turns unused and never make a working proxy run faster. If a Chrome window asks for the proxy username/password, enter it in that window. To stop: Ctrl-C. To stop leftover windows after an unclean exit: `pkill -f "user-data-dir=$PWD/.chrome-profile"`.
 
+## Set up another computer
+
+The shared data lives in Firestore (project `spain-cita-monitor`), so a second Mac or Linux machine only needs the repository, a copy of the Firestore service-account key, Python 3.10+ and a graphical desktop.
+
+1. Clone the repository. `./run-monitor` creates `.venv`, installs `requirements.txt` and downloads Chrome for Testing 157 into `tmp/chrome-for-testing-157` on first run:
+
+```bash
+git clone https://github.com/romankc17/spain-cita-monitor.git
+cd spain-cita-monitor
+```
+
+2. Copy `firestore-service-account.json` from the main Mac into the project root (it is Git-ignored; keep it private and mode `600`):
+
+```bash
+chmod 600 firestore-service-account.json
+```
+
+3. Start the dashboard and monitor with the launcher:
+
+```bash
+./run-monitor
+```
+
+4. Open **http://127.0.0.1:8766**, choose the **Check location** and click **Apply location**, then click **Start monitor**. Use `./run-monitor --check` to verify the Firestore connection and saved location without opening the dashboard.
+
+If the launcher asks for a database URL, press Enter to use the Firestore key instead.
+
+Notes for a second computer:
+- Firestore holds the proxies, clients and booking preferences; SQLite on each computer holds only its own runner state (claims, leases, slot pause). Changes to proxies or clients on any dashboard apply to all computers (reads are cached for 15 seconds), so restart runners after changing proxies or credentials.
+- To use another key file set `SPAIN_FIRESTORE_CREDENTIALS=/path/to/key.json`; to force local SQLite only set `SPAIN_SQLITE_PATH=/path/to/local.sqlite3`.
+- `monitor.config.json`, `firestore-service-account.json` and `smtp.json` are Git-ignored; copy them separately if needed. `.spain-database-url` is only for an older Supabase Postgres setup.
+- Without `firestore-service-account.json` the computer falls back to local-only SQLite (`tmp/spain-monitor.sqlite3`) and will not share proxies, clients or preferences with the main Mac.
+- A possible slot pauses the shared pool for all computers until you release it from the Booking page on the computer that found it.
+- Do not commit credentials, applicant data or proxy lists.
+
 ## Setup
 
 ### Use a VPN or the current connection

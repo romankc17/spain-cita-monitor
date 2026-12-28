@@ -88,3 +88,21 @@ The monitor reads the list on startup and checks that a proxy is enabled before
 granting a job. Restart the runners after adding proxies, changing credentials
 or enabling a previously disabled proxy. Browser sessions,
 dashboard categories and logs stay on each computer.
+
+
+## Firestore storage
+
+Shared proxies, clients and booking preferences can live in Firestore (project
+`spain-cita-monitor`) instead of Supabase. The runner reads the service-account
+key from `firestore-service-account.json` in the project root, or from the path
+in `SPAIN_FIRESTORE_CREDENTIALS`. Missing Firestore documents are seeded once
+from the local SQLite data. Scheduler claims, leases and slot pause stay in the
+local SQLite file (`tmp/spain-monitor.sqlite3`). Set `SPAIN_SQLITE_PATH` to
+force local SQLite only.
+
+To set up another computer with Firestore:
+
+1. Clone the repository and install the Python requirements from `requirements.txt` (includes `google-cloud-firestore`).
+2. Copy `firestore-service-account.json` into the project root and set mode `600`.
+3. Run `./run-monitor`, open http://127.0.0.1:8766, choose the check location and click **Start monitor**.
+4. Restart the runner after changing proxies or credentials so it reads the updated Firestore list.
