@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -48,10 +49,7 @@ POST_SUCCESS_PREPARATION_DELAY_MS = 15000
 SHARED_POST_SUCCESS_SECONDS = 20
 SHARED_PREPARATION_DELAY_SECONDS = 2
 # Shared-browser checks each use a fresh Chrome profile and the next proxy IP.
-# ICP's F5 block clears for a new browser session, so shared mode uses short
-# escalating cooldowns instead of the isolated-browser 5/30-minute pauses.
-SHARED_SITE_PAUSE_SECONDS = (120, 240, 360)
-SHARED_RATE_LIMIT_PAUSE_SECONDS = 60
+# Each rejected endpoint cools down on its own; other proxies keep checking.
 SHARED_FAILURE_RETRY_SECONDS = 30
 DEFAULT_SHARED_BROWSER_WORKERS = 5
 # Chromium identifies these exact HTTPS hosts as Safe Browsing endpoints.
@@ -60,6 +58,7 @@ DEFAULT_SHARED_BROWSER_WORKERS = 5
 CHROME_SECURITY_UPDATE_BYPASS = ('https://safebrowsing.googleapis.com:443',
                                  'https://safebrowsing.google.com:443', 'https://sb-ssl.google.com:443')
 OPTIONAL_ANALYTICS_HOSTS = ('ssl.google-analytics.com', 'www.google-analytics.com')
+STATIC_RESOURCE_HOSTS = ('fonts.googleapis.com', 'fonts.gstatic.com', 'cdn.jsdelivr.net')
 CHROME_BACKGROUND_HOSTS = ('edgedl.me.gvt1.com', 'update.googleapis.com',
                            'content-autofill.googleapis.com', 'translate.googleapis.com',
                            'optimizationguide-pa.googleapis.com')
@@ -170,6 +169,102 @@ def recover_unresponsive_browser(session, controller):
                 controller.ready_tags.discard(session.tag)
             controller.retiring_tags.discard(session.tag)
     return True
+
+
+def display_size():
+    try:
+        import AppKit
+        visible = AppKit.NSScreen.mainScreen().visibleFrame()
+        width, height = int(visible.size.width), int(visible.size.height)
+        if width >= 400 and height >= 300:
+            # visibleFrame excludes the macOS menu bar and Dock; the grid
+            # reserves that same menu-bar inset again, so add it back.
+            top = 30 if os.uname().sysname == 'Darwin' else 0
+            return width, height + top
+    except Exception:
+        pass
+    try:
+        import Quartz
+        bounds = Quartz.CGDisplayBounds(Quartz.CGMainDisplayID())
+        width, height = int(bounds.size.width), int(bounds.size.height)
+        if width >= 400 and height >= 300:
+            return width, height
+    except Exception:
+        pass
+    return 1440, 900
+
+
+CRASHPAD_TAG_ENV = 'SPAIN_MONITOR_CRASHPAD_TAG'
+_ORIGINAL_POPEN = subprocess.Popen
+
+
+def run_ps(*arguments):
+    process = _ORIGINAL_POPEN(['ps', *arguments], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    try:
+        output, _ = process.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        return ''
+    return output
+
+
+def disable_chrome_translate(profile):
+    """Chrome 157 ignores --disable-features=Translate; opt the fresh profile out."""
+    path = profile / 'Default' / 'Preferences'
+    try:
+        data = json.loads(path.read_text()) if path.exists() else {}
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    translate = data.get('translate') if isinstance(data.get('translate'), dict) else {}
+    if translate.get('enabled') is False:
+        return
+    data['translate'] = {**translate, 'enabled': False}
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temporary = path.with_name('Preferences.tmp')
+    temporary.write_text(json.dumps(data))
+    temporary.replace(path)
+
+
+def cleanup_crashpad_handlers(tag=None):
+    """Chrome's macOS crashpad helpers outlive the browser; shared mode launches Chrome for every flow."""
+    marker = f'{CRASHPAD_TAG_ENV}={tag}' if tag else f'{CRASHPAD_TAG_ENV}='
+    try:
+        listing = run_ps('-axo', 'pid=,command=')
+        if not isinstance(listing, str):
+            return
+        for line in listing.splitlines():
+            pid, _, command = line.lstrip().partition(' ')
+            if 'chrome_crashpad_handler' not in command or 'Chrome for Testing' not in command:
+                continue
+            try:
+                environment = run_ps('eww', '-p', pid.strip())
+            except Exception:
+                continue
+            if isinstance(environment, str) and marker in environment:
+                try:
+                    os.kill(int(pid), signal.SIGKILL)
+                except (OSError, ValueError):
+                    pass
+    except Exception:
+        # Best-effort housekeeping; never interrupt browser shutdown.
+        return
+
+
+def tiled_window_flags(index, count, screen=None):
+    """Tile the shared Chrome windows in a grid so every worker is visible."""
+    if count <= 1:
+        return []
+    width, height = screen or display_size()
+    cols = math.ceil(math.sqrt(count))
+    rows = math.ceil(count / cols)
+    top = 30 if getattr(os, 'uname', lambda: None)().sysname == 'Darwin' else 0
+    cell_width = max(320, width // cols)
+    cell_height = max(240, (height - top) // rows)
+    return [f'--window-position={(index % cols) * cell_width},{top + (index // cols) * cell_height}',
+            f'--window-size={cell_width},{cell_height}']
 
 
 def pool_gap(interval, proxy_count):
@@ -519,8 +614,6 @@ class Controller:
         self.statuses = {}
         self.health_dirty = True
         self.found_proxy = None
-        self.site_rejections = 0
-        self.recent_site_rejections = []
         self.shared_database = shared_database
         self.client_roster = ClientRoster(ROOT / 'applicants.json', shared_database)
         self.shared_job_keys = {}
@@ -622,37 +715,15 @@ class Controller:
             status = track_reliability(previous, status, now_ms)
             launch = {key: previous[key] for key in ('lastStart', 'lastAttemptAt', 'lastPreparationAt', 'grantIndex', 'assignedProvince',
                                                      'quarantineResetAt', 'siteRejectedAt', 'sitePauseUntil', 'bookingEvidence') if key in previous}
-            if (status.get('kind') in {'no_slots', 'clave_only'} and
-                    not (status.get('pendingAt') or status.get('preparingAt')) and
-                    (status.get('lastCheck') or 0) > (previous.get('lastCheck') or 0)):
-                self.site_rejections = 0
-                self.recent_site_rejections = []
             if ((previous.get('pendingAt') or previous.get('preparingAt')) and
                     not (status.get('pendingAt') or status.get('preparingAt')) and status.get('kind') == 'attention' and
                     icp_rejection_message(status.get('message', ''))):
                 status['siteRejectedAt'] = now_ms
                 previous_pause = self.site_pause_until()
                 limited = status.get('message', '').startswith(RATE_LIMIT_PREFIX)
-                if self.shared_browser:
-                    # One rejected proxy is handled by its own retry and fresh
-                    # browser. Pause the whole pool only when rejections cluster
-                    # (or ICP explicitly rate-limits) so a bad IP cannot stall
-                    # every worker for minutes.
-                    if limited:
-                        clustered = True
-                    else:
-                        recent = [stamp for stamp in self.recent_site_rejections if now_ms - stamp < 60000]
-                        recent.append(now_ms)
-                        self.recent_site_rejections = recent
-                        clustered = len(recent) >= 3
-                    if clustered and (previous_pause <= now_ms or limited):
-                        self.recent_site_rejections = []
-                        self.site_rejections += 1
-                        delay = (SHARED_RATE_LIMIT_PAUSE_SECONDS if limited else
-                                 SHARED_SITE_PAUSE_SECONDS[min(self.site_rejections, len(SHARED_SITE_PAUSE_SECONDS)) - 1])
-                        status['sitePauseUntil'] = max(previous_pause, now_ms + delay * 1000)
-                        logging.warning('ICP restricted requests. New checks and preparation paused for %d seconds.', delay)
-                elif previous_pause <= now_ms or limited:
+                if not self.shared_browser and (previous_pause <= now_ms or limited):
+                    # Shared mode relies on each proxy's own retry and fresh
+                    # browser, so a rejected endpoint never stalls the pool.
                     repeated = previous_pause > 0 and now_ms - previous_pause < REPEATED_SITE_PAUSE_MS
                     duration = REPEATED_SITE_PAUSE_MS if repeated or limited else SITE_PAUSE_MS
                     status['sitePauseUntil'] = max(previous_pause, now_ms + duration)
@@ -1187,6 +1258,7 @@ class BrowserSession:
         self.direct_api = (controller.prepare_ahead and not controller.single_proxy and not controller.shared_browser and not manual
                            and extension_setup is None and parsed.hostname != 'pr.oxylabs.io')
         self.process = self.server = self.relay = None
+        self.crashpad_tag = None
         self.bandwidth_sample = None
         self.ownership = ProxyOwnership(proxy, self.directory / 'profile', shared=controller.shared_database is not None)
         self.next_start = 0
@@ -1317,7 +1389,7 @@ class BrowserSession:
         return AuthenticatedProxyRelay(self.proxy, log_tag=self.tag, state_path=self.directory / 'proxy-session.json',
                                        on_rotate=self.reset_session_reliability,
                                        log_background_hosts=self.static_resource_filter,
-                                       blocked_hosts=(*OPTIONAL_ANALYTICS_HOSTS, *CHROME_BACKGROUND_HOSTS) if self.static_resource_filter else (),
+                                       blocked_hosts=(*OPTIONAL_ANALYTICS_HOSTS, *STATIC_RESOURCE_HOSTS, *CHROME_BACKGROUND_HOSTS) if self.static_resource_filter else (),
                                        replace=replace)
 
     def start_owned_browser(self):
@@ -1394,6 +1466,7 @@ class BrowserSession:
         manifest['host_permissions'] = ['https://icp.administracionelectronica.gob.es/*', f'{address}/*']
         if self.controller.shared_browser:
             manifest['host_permissions'].append('https://*.administracionelectronica.gob.es/*')
+
         (extension / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
         for name in ('classify.js', 'booking.js', 'content.js', 'worker.js', 'api-check.js', 'popup.js', 'popup.html', 'popup.css', 'icon.png'):
             shutil.copyfile(ROOT / 'chrome-monitor' / name, extension / name)
@@ -1422,6 +1495,7 @@ class BrowserSession:
         if self.controller.shared_browser:
             browser_flags.extend(['--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows',
                                   '--disable-renderer-backgrounding'])
+            browser_flags.extend(getattr(self, 'window_flags', []))
         if self.static_resource_filter:
             # A fresh profile is created for every shared flow. Without these
             # flags Chrome re-downloads multi-megabyte component updates
@@ -1434,7 +1508,11 @@ class BrowserSession:
                                   '--disable-features=OptimizationHints,MediaRouter,Translate,'
                                   'InterestFeedContentSuggestions,AutofillServerCommunication',
                                   '--proxy-bypass-list=' + ';'.join(CHROME_SECURITY_UPDATE_BYPASS)])
-        self.process = subprocess.Popen([*browser_flags, 'about:blank'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        disable_chrome_translate(profile)
+        self.crashpad_tag = f'{os.getpid()}-{uuid4().hex}'
+        environment = dict(os.environ, **{CRASHPAD_TAG_ENV: self.crashpad_tag})
+        self.process = subprocess.Popen([*browser_flags, 'about:blank'], stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL, env=environment)
         self.started_at = time.monotonic()
         logging.info('[%s] Browser started through its authenticated proxy; PID=%d', self.tag, self.process.pid)
 
@@ -1487,6 +1565,8 @@ class BrowserSession:
             except subprocess.TimeoutExpired:
                 self.process.kill(); self.process.wait()
             self.process = None
+        cleanup_crashpad_handlers(self.crashpad_tag)
+        self.crashpad_tag = None
         if self.server:
             self.server.shutdown(); self.server.server_close()
             self.server = None
@@ -1504,6 +1584,7 @@ class SharedBrowserSession(BrowserSession):
         super().__init__(first.proxy, first.binary, first.controller.directory, first.interval,
                          first.controller, first.province, tag=first.tag)
         self.worker_index = index
+        self.window_flags = tiled_window_flags(index, self.controller.flow_limit)
         name = 'shared-browser' if index == 0 else f'shared-browser-{index + 1}'
         self.directory = self.controller.directory / name
         self.directory.mkdir(exist_ok=True, mode=0o700)
@@ -1512,6 +1593,7 @@ class SharedBrowserSession(BrowserSession):
         self.members = {session.tag: session for session in sessions}
         self.active = None
         self.started_wall = 0
+        self.starting = False
 
     def start_owned_browser(self):
         # CitaYa-style fresh session: every proxy flow gets a clean Chrome
@@ -1572,7 +1654,12 @@ class SharedBrowserSession(BrowserSession):
                 continue
             ownership = ProxyOwnership(member.proxy, self.directory / 'profile', shared=controller.shared_database is not None)
             try:
-                ownership.acquire(current_browser_pid=self.process.pid if self.process is not None else None)
+                # Every shared worker's Chrome uses the same session profile
+                # directory, so a running Chrome there belongs to whichever
+                # endpoint it currently holds; only the per-proxy lock proves
+                # that another worker owns this endpoint.
+                ownership.acquire(current_browser_pid=self.process.pid if self.process is not None else None,
+                                  check_running=False)
             except ProxyInUse:
                 continue
             try:
@@ -1608,10 +1695,11 @@ class SharedBrowserSession(BrowserSession):
 
     def acquire_preparation(self):
         with self.controller.lock:
-            if self.process is not None and self.needs_fresh_session(round(time.time() * 1000)):
-                # The browser is about to be recycled; do not start another
-                # flow in the previous proxy's profile.
-                return {'granted': False, 'retryAt': round(time.time() * 1000) + 1000}
+            now = round(time.time() * 1000)
+            if self.starting or (self.process is not None and self.needs_fresh_session(now)):
+                # Starting or about to recycle Chrome; do not start a flow in
+                # the previous proxy's profile.
+                return {'granted': False, 'retryAt': now + 1000}
             retry = self.select_proxy()
             if retry is not None:
                 return {'granted': False, 'retryAt': retry}
@@ -1644,13 +1732,18 @@ class SharedBrowserSession(BrowserSession):
         with self.controller.lock:
             if self.select_proxy() is not None:
                 return
-        # Selection already owns the endpoint. Use the same startup and cleanup
-        # paths as an isolated browser, including the profile lock check.
+            self.starting = True
+        # Selection already owns the endpoint. Startup runs without the pool
+        # lock so worker status and scheduling calls never time out while a
+        # fresh Chrome profile is being prepared and launched.
         try:
             self.start_owned_browser()
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             self.recover('Browser startup failed; retry scheduled')
             logging.exception('[%s] Browser startup failed; retry scheduled', self.tag)
+        finally:
+            with self.controller.lock:
+                self.starting = False
 
     def needs_fresh_session(self, now):
         controller = self.controller
@@ -1881,6 +1974,7 @@ def run_monitor(*, province, interval, runtime_dir, binary, shared_database, ent
     (runtime_dir / 'monitor.pid').chmod(0o600)
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
     logging.getLogger().addFilter(RepeatedResultFilter())
+    cleanup_crashpad_handlers()
     schedule = read_schedule_settings(runtime_dir)
     requested_workers = shared_workers if shared_workers is not None else schedule['workers']
     worker_count = (min(max(1, int(requested_workers)), max(1, len(proxies))) if shared_browser else 1)

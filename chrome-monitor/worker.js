@@ -1,12 +1,12 @@
 importScripts("classify.js");
 const CHECK = "icp-check", TIMEOUT = "icp-timeout";
-const PAGE_TIMEOUT = "icp-page-timeout", PAGE_LOAD_LIMIT = 60000;
+const PAGE_TIMEOUT = "icp-page-timeout", PAGE_LOAD_LIMIT = 120000;
 const HEARTBEAT = "icp-runner-heartbeat";
 const RUNNER = typeof ICP_RUNNER === "undefined" ? null : ICP_RUNNER;
 const PREPARE_AHEAD = !!RUNNER?.prepareAhead && !RUNNER.manualCheck;
 const DIRECT_API = PREPARE_AHEAD && !!RUNNER?.directApi;
 const BRIDGE = RUNNER?.bridge || "http://127.0.0.1:8765";
-const FLOW_TIMEOUT = RUNNER ? 240000 : 90000;
+const FLOW_TIMEOUT = RUNNER ? 480000 : 90000;
 const BACK_GRACE = 15000;
 const MENU_LIFETIME = 600000;
 const FORM_STEP_BEFORE_MS = 3000;
@@ -317,7 +317,7 @@ async function runnerPermission(path, body = {}) {
   const {token} = await health.json();
   const response = await fetch(`${BRIDGE}/${path}`, {method: "POST", headers: {...headers,
     "Content-Type": "application/json", Authorization: `Bearer ${token}`},
-    body: JSON.stringify(body), signal: AbortSignal.timeout(RUNNER.sharedDatabase && path === "turn" ? 12000 : 3000)});
+    body: JSON.stringify(body), signal: AbortSignal.timeout(RUNNER?.sharedBrowser || RUNNER?.sharedDatabase ? 12000 : 3000)});
   if (!response.ok) throw new Error("Check scheduling unavailable");
   const permission = await response.json();
   if (path === "booking-step") return permission;
@@ -856,7 +856,7 @@ chrome.alarms.onAlarm.addListener(alarm => {
       // Ignore an old alarm queued before a newer page advanced the flow.
       const nextAlarm = await chrome.alarms.get(PAGE_TIMEOUT);
       if (nextAlarm && nextAlarm.scheduledTime > Date.now()) return;
-      await pause(`Monitoring paused: ICP page did not load within 60 seconds on the ${current.phase} page; this proxy attempt ended.`);
+      await pause(`Monitoring paused: ICP page did not load within ${PAGE_LOAD_LIMIT / 1000} seconds on the ${current.phase} page; this proxy attempt ended.`);
     }
     else if (alarm.name === TIMEOUT && busy(current)) {
       const nextAlarm = await chrome.alarms.get(TIMEOUT);

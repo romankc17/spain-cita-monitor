@@ -8,7 +8,7 @@ Open [Clients](http://127.0.0.1:8766/clients) and enter each client's full name,
 
 The monitor assigns the next enabled client in list order when it fills a new identity form. Both cities and all proxies share the rotation. A prepared form keeps its client until the check finishes. A failed form can use a turn, and parallel preparations may finish out of order. Changes apply to new forms without restarting the monitor.
 
-The local SQLite database (`tmp/spain-monitor.sqlite3`) stores the client roster, proxies, preferences and scheduler state. It is seeded from `applicants.json` and `proxies.txt` when those tables are empty. Automatic booking preparation requires exactly one enabled client.
+The local SQLite database (`tmp/spain-monitor.sqlite3`) stores scheduler state (claims, leases and slot pause). When `firestore-service-account.json` is present in the project root, shared data lives in Firestore instead: the proxy inventory (`monitor/proxies`), the client roster with its rotation cursor (`monitor/applicants`), and booking preferences with the one-use preparation approval (`monitor/preferences`). Missing Firestore documents are seeded once from the local SQLite data and `applicants.json`/`proxies.txt`. Set `SPAIN_FIRESTORE_CREDENTIALS` to use another service-account file, or `SPAIN_SQLITE_PATH` to force local SQLite only. Reads are cached for 15 seconds to stay inside the Spark quota; writes use Firestore transactions. Automatic booking preparation requires exactly one enabled client.
 
 ### Prepare one appointment without Cl@ve
 
@@ -27,7 +27,7 @@ uses the local database roster or local `applicants.json` in standalone mode. Se
 an authorized booking through the live official forms.
 
 Runner checks end an attempt if the next expected ICP page does not arrive within
-60 seconds. The failed unattended browser closes, its profile and failure cooldown
+120 seconds. The failed unattended browser closes, its profile and failure cooldown
 are preserved, and the next eligible proxy follows the existing shared schedule.
 Errors and preparation do not count as completed availability checks. Browsers opened for manual
 inspection and possible-slot results remain protected.
@@ -47,7 +47,7 @@ When `smtp.json` is present, a possible slot also triggers an email in both one-
 
 ## Run the automation
 
-The monitor and dashboard use the local SQLite database at `tmp/spain-monitor.sqlite3` (override with `SPAIN_SQLITE_PATH`). Edit proxies from the [Proxies page](http://127.0.0.1:8766/proxies) and clients from the [Clients page](http://127.0.0.1:8766/clients).
+The monitor and dashboard use Firestore for shared proxies, clients and booking preferences when `firestore-service-account.json` exists (project `spain-cita-monitor`), and local SQLite at `tmp/spain-monitor.sqlite3` for runner scheduling state. Override the database path with `SPAIN_SQLITE_PATH` to use local SQLite only. Edit proxies from the [Proxies page](http://127.0.0.1:8766/proxies) and clients from the [Clients page](http://127.0.0.1:8766/clients).
 
 ### Local control dashboard
 
@@ -140,11 +140,9 @@ storage, cache and TLS sessions never carry over to the next endpoint (the
 CitaYa fresh-session approach combined with proxy rotation). Cookies are also
 cleared before each prepared menu as a safety net. The scheduler still keeps at
 least 20 seconds after a negative result before granting the next slot check.
-In shared mode a single ICP rejection backs off only that proxy (60s and a fresh
-browser); the pool pauses only when three rejections land within a minute or ICP
-returns 429. Pool pauses use short escalating cooldowns (120s, 240s, 360s; 60s
-for 429), reset after a completed check, instead of the isolated-browser
-5/30-minute pauses.
+In shared mode an ICP rejection or 429 backs off only that proxy (60s and a
+fresh browser); the pool never pauses, so the other proxies keep checking.
+Repeated failures quarantine just that endpoint.
 The runner honors per-proxy cooldowns, quarantines and site-wide pauses.
 The log shows the Chrome PID, proxy, attempt number and retry delay.
 Use `--shared-browser` with `proxy_monitor.py` for this mode from the terminal.

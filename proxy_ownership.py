@@ -28,7 +28,7 @@ class ProxyOwnership:
         self.shared = shared
         self.handle = None
 
-    def acquire(self, *, current_browser_pid=None):
+    def acquire(self, *, current_browser_pid=None, check_running=True):
         if self.handle is not None:
             raise ProxyInUse('This browser already owns the proxy')
         LOCKS.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -52,29 +52,30 @@ class ProxyOwnership:
                     port = parsed.port or (443 if parsed.scheme == 'https' else 80)
                     if f'{parsed.hostname}:{port}' == self.endpoint and (self.ownership_id == self.endpoint or proxy == self.proxy):
                         digests.add(hashlib.sha256(proxy.encode()).hexdigest()[:12])
-            fields = 'pid=,command=' if current_browser_pid is not None else 'command='
-            commands = subprocess.check_output(['ps', '-axo', fields], text=True)
-            legacy_profiles = {f'.chrome-profile{variant}-{digest}'
-                               for variant in ('', '-headless') for digest in digests}
-            known_profiles = {str(self.profile)}
-            if previous:
-                known_profiles.add(previous)
-            for command in commands.splitlines():
-                if current_browser_pid is not None:
-                    pid, _, command = command.lstrip().partition(' ')
-                    if pid == str(current_browser_pid):
+            if check_running:
+                fields = 'pid=,command=' if current_browser_pid is not None else 'command='
+                commands = subprocess.check_output(['ps', '-axo', fields], text=True)
+                legacy_profiles = {f'.chrome-profile{variant}-{digest}'
+                                   for variant in ('', '-headless') for digest in digests}
+                known_profiles = {str(self.profile)}
+                if previous:
+                    known_profiles.add(previous)
+                for command in commands.splitlines():
+                    if current_browser_pid is not None:
+                        pid, _, command = command.lstrip().partition(' ')
+                        if pid == str(current_browser_pid):
+                            continue
+                    if '--type=' in command:
                         continue
-                if '--type=' in command:
-                    continue
-                if any(re.search(r'--user-data-dir=' + re.escape(profile) + r'(?=\s|$)', command)
-                       for profile in known_profiles):
-                    raise ProxyInUse('An existing browser still owns this proxy')
-                profiles = re.findall(
-                    r'--user-data-dir=(.*?/(?:profile|\.chrome-profile(?:-headless)?-[a-f0-9]{12}))(?=\s|$)',
-                    command)
-                if any(Path(profile).parent.name in digests or Path(profile).name in legacy_profiles
-                       for profile in profiles):
-                    raise ProxyInUse('An existing browser still owns this proxy')
+                    if any(re.search(r'--user-data-dir=' + re.escape(profile) + r'(?=\s|$)', command)
+                           for profile in known_profiles):
+                        raise ProxyInUse('An existing browser still owns this proxy')
+                    profiles = re.findall(
+                        r'--user-data-dir=(.*?/(?:profile|\.chrome-profile(?:-headless)?-[a-f0-9]{12}))(?=\s|$)',
+                        command)
+                    if any(Path(profile).parent.name in digests or Path(profile).name in legacy_profiles
+                           for profile in profiles):
+                        raise ProxyInUse('An existing browser still owns this proxy')
             handle.seek(0)
             handle.truncate()
             json.dump({'profile': str(self.profile)}, handle)

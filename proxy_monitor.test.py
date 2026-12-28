@@ -1,5 +1,6 @@
 import json
 import logging
+import signal
 import tempfile
 import threading
 import unittest
@@ -12,7 +13,8 @@ from urllib.request import Request, urlopen
 from notification_bridge import make_server
 from proxy_monitor import ApiCheckError, BrowserSession, Controller, ManualCheckController, RepeatedResultFilter, StatusHandler, browser_restart_required, browser_turn_finished, pool_gap, release_idle_browser, restart_not_before, worker_stalled, write_health
 from monitor_settings import browser_request_path, quarantine_reset_path, request_quarantine_reset, reset_countdowns, set_proxy_disabled, try_manual_check, write_location
-from proxy_monitor import recover_unresponsive_browser, run_monitor, SharedBrowserSession
+from proxy_monitor import (cleanup_crashpad_handlers, disable_chrome_translate, recover_unresponsive_browser, run_monitor,
+                             SharedBrowserSession, tiled_window_flags)
 
 
 class RoundRobinTest(unittest.TestCase):
@@ -899,32 +901,20 @@ class RunnerControllerTest(unittest.TestCase):
                 controller.report('first', {'checks': 0, 'kind': 'checking', 'preparingAt': 998000})
                 controller.report('first', {'checks': 0, 'kind': 'attention', 'message': message})
             self.assertEqual(controller.site_pause_until(), 0)
-            self.assertEqual(controller.site_rejections, 0)
 
-    def test_shared_browser_clustered_rejections_escalate_and_reset_after_a_completed_check(self):
+    def test_shared_browser_rejections_never_pause_the_pool(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             controller = Controller(root, prepare_ahead=True, shared_browser=True)
-            message = 'Monitoring paused: ICP rejected access on the procedure page.'
-            def reject(at, tag):
-                with patch('proxy_monitor.time.time', return_value=at):
-                    controller.report(tag, {'checks': 0, 'kind': 'checking', 'preparingAt': round(at * 1000) - 2000})
-                    controller.report(tag, {'checks': 0, 'kind': 'attention', 'message': message})
-            for index, at in enumerate((1000, 1010, 1020)):
-                reject(at, f'first-{index}')
-            self.assertEqual(controller.site_pause_until(), 1140000)
-            for index, at in enumerate((1200, 1210, 1220)):
-                reject(at, f'second-{index}')
-            self.assertEqual(controller.site_pause_until(), 1460000)
-            for index, at in enumerate((1500, 1510, 1520)):
-                reject(at, f'third-{index}')
-            self.assertEqual(controller.site_pause_until(), 1880000)
-            with patch('proxy_monitor.time.time', return_value=1900):
-                controller.report('fourth', {'checks': 1, 'kind': 'no_slots', 'lastCheck': 1900000000})
-            self.assertEqual(controller.site_rejections, 0)
-            for index, at in enumerate((1900, 1905, 1910)):
-                reject(at, f'fourth-{index}')
-            self.assertEqual(controller.site_pause_until(), 2030000)
+            for message in ('Monitoring paused: ICP rejected access on the procedure page.',
+                            'Monitoring paused: ICP returned 429 Too Many Requests on the information page.'):
+                def reject(at, tag):
+                    with patch('proxy_monitor.time.time', return_value=at):
+                        controller.report(tag, {'checks': 0, 'kind': 'checking', 'preparingAt': round(at * 1000) - 2000})
+                        controller.report(tag, {'checks': 0, 'kind': 'attention', 'message': message})
+                for index, at in enumerate((1000, 1010, 1020, 1030)):
+                    reject(at, f'proxy-{index}')
+                self.assertEqual(controller.site_pause_until(), 0)
 
     def test_shared_browser_recycles_chrome_with_a_fresh_profile_after_a_flow(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -983,6 +973,106 @@ class RunnerControllerTest(unittest.TestCase):
                 self.assertEqual(browser.tag, 'second')
                 self.assertIs(browser.process, started)
                 self.assertEqual(spawn.call_count, 2)
+
+    def test_shared_browser_startup_does_not_block_worker_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            controller = Controller(path, 2, prepare_ahead=True, shared_browser=True)
+            sessions = [BrowserSession(f'http://user:secret@proxy.example:{port}', Path('/browser'),
+                                       path, 30, controller, tag=tag)
+                        for tag, port in zip(['first', 'second'], [10008, 10009])]
+            controller.proxy_order = [session.tag for session in sessions]
+            browser = SharedBrowserSession(sessions)
+            self.addCleanup(browser.close)
+            launched, release = threading.Event(), threading.Event()
+            started = Mock(pid=123)
+            started.poll.return_value = None
+
+            def slow_spawn(*args, **kwargs):
+                launched.set()
+                release.wait(5)
+                return started
+
+            with patch('proxy_monitor.time.time', return_value=1000), \
+                    patch('proxy_monitor.ProxyOwnership'), \
+                    patch('proxy_monitor.subprocess.Popen', side_effect=slow_spawn):
+                worker = threading.Thread(target=browser.tick, daemon=True)
+                worker.start()
+                self.assertTrue(launched.wait(5))
+                reported = threading.Event()
+
+                def report():
+                    controller.report(browser.tag, {'checks': 0, 'running': True,
+                                                    'kind': 'checking', 'message': 'Status while Chrome starts.'})
+                    reported.set()
+
+                threading.Thread(target=report, daemon=True).start()
+                try:
+                    self.assertTrue(reported.wait(2), 'worker status blocked while Chrome was starting')
+                    self.assertFalse(browser.acquire_preparation()['granted'])
+                finally:
+                    release.set()
+                    worker.join(5)
+            self.assertTrue(browser.starting is False)
+
+    def test_shared_browser_selects_proxy_without_scanning_running_processes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            controller = Controller(path, 2, prepare_ahead=True, shared_browser=True)
+            sessions = [BrowserSession(f'http://user:secret@proxy.example:{port}', Path('/browser'),
+                                       path, 30, controller, tag=tag)
+                        for tag, port in zip(['first', 'second'], [10008, 10009])]
+            controller.proxy_order = [session.tag for session in sessions]
+            browser = SharedBrowserSession(sessions)
+            self.addCleanup(browser.close)
+            with patch('proxy_monitor.time.time', return_value=1000), \
+                    patch('proxy_ownership.LOCKS', path / 'locks'), \
+                    patch('proxy_ownership.subprocess.check_output',
+                          side_effect=AssertionError('shared selection must not scan processes')) as scan, \
+                    patch('proxy_monitor.subprocess.Popen') as spawn:
+                spawn.return_value.pid = 123
+                spawn.return_value.poll.return_value = None
+                browser.tick()
+            self.assertEqual(browser.tag, 'first')
+            self.assertIsNotNone(browser.process)
+            self.assertEqual(scan.call_count, 0)
+
+    def test_shared_browser_profile_disables_chrome_translate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory)
+            (profile / 'Default').mkdir()
+            (profile / 'Default' / 'Preferences').write_text(json.dumps({'translate': {'enabled': True}, 'other': 1}))
+            disable_chrome_translate(profile)
+            preferences = json.loads((profile / 'Default' / 'Preferences').read_text())
+            self.assertIs(preferences['translate']['enabled'], False)
+            self.assertEqual(preferences['other'], 1)
+            disable_chrome_translate(profile)
+            self.assertEqual(json.loads((profile / 'Default' / 'Preferences').read_text()), preferences)
+
+    def test_closed_browser_crashpad_helpers_are_removed(self):
+        listing = ' 101 /opt/Chrome for Testing/chrome_crashpad_handler --monitor-self\n 102 /Applications/Google Chrome Helper --type=gpu\n'
+        environments = {'101': 'Chrome --type=utility SPAIN_MONITOR_CRASHPAD_TAG=run-1', '102': ''}
+        def output(*args):
+            if args[0] == '-axo':
+                return listing
+            return environments[args[-1]]
+        with patch('proxy_monitor.run_ps', side_effect=output), \
+                patch('proxy_monitor.os.kill') as kill:
+            cleanup_crashpad_handlers('run-1')
+            kill.assert_called_once_with(101, signal.SIGKILL)
+            kill.reset_mock()
+            cleanup_crashpad_handlers('run-2')
+            kill.assert_not_called()
+
+    def test_shared_browser_windows_are_tiled_in_a_grid(self):
+        flags = [tiled_window_flags(index, 5, (1920, 1050)) for index in range(5)]
+        top = tiled_window_flags(0, 5, (1920, 1050))[0].split(',')[1]
+        self.assertEqual(flags[0], [f'--window-position=0,{top}', '--window-size=640,510'])
+        self.assertEqual(flags[1], [f'--window-position=640,{top}', '--window-size=640,510'])
+        self.assertEqual(flags[2], [f'--window-position=1280,{top}', '--window-size=640,510'])
+        self.assertEqual(flags[3], [f'--window-position=0,{int(top) + 510}', '--window-size=640,510'])
+        self.assertEqual(flags[4], [f'--window-position=640,{int(top) + 510}', '--window-size=640,510'])
+        self.assertEqual(tiled_window_flags(0, 1, (1920, 1050)), [])
 
     def test_shared_browser_pool_runs_parallel_fresh_chrome_workers(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1209,10 +1299,13 @@ class RunnerControllerTest(unittest.TestCase):
                     rule_resource = manifest['declarative_net_request']['rule_resources'][0]
                     self.assertTrue(rule_resource['enabled'])
                     rules = json.loads((extension / rule_resource['path']).read_text())
-                    block, allow = rules
-                    self.assertEqual(set(block['condition']['resourceTypes']), {'image', 'font', 'media'})
+                    block, allow = rules[:2]
+                    self.assertEqual(set(block['condition']['resourceTypes']), {'image', 'font', 'media', 'stylesheet'})
                     self.assertGreater(allow['priority'], block['priority'])
                     self.assertIn('captcha', allow['condition']['regexFilter'])
+                    self.assertEqual(len(rules), 3)
+                    self.assertIn('ruxitagentjs', rules[2]['condition']['regexFilter'])
+                    self.assertEqual(set(rules[2]['condition']['resourceTypes']), {'script'})
                     command = launch.call_args.args[0]
                     self.assertIn('--disable-sync', command)
                     self.assertIn('--disable-default-apps', command)

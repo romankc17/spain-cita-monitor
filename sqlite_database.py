@@ -379,4 +379,10 @@ def open_database(settings=None):
     database = SQLiteDatabase(target)
     if target.resolve() == SQLITE_PATH.resolve():
         database.seed_from_local_files()
+    if not path:
+        from firestore_database import FirestoreDatabase, configured
+        if configured():
+            shared = FirestoreDatabase(database)
+            shared.seed_from_local()
+            return shared
     return database

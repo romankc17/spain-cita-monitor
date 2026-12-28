@@ -339,7 +339,7 @@ async function act(response) {
 function resultStylesReady() {
   return document.readyState !== "loading";
 }
-const READY_WAIT_MS = 55000;
+const READY_WAIT_MS = 110000;
 async function inspect() {
   if (reported) return;
   const text = document.body?.innerText || "";

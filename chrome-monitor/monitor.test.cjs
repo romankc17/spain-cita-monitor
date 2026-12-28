@@ -103,7 +103,7 @@ test("form failures report only a fixed category and never echo page identifiers
   vm.runInContext(fs.readFileSync(`${__dirname}/classify.js`, 'utf8'), context);
   vm.runInContext(fs.readFileSync(`${__dirname}/content.js`, 'utf8'), context);
   assert.equal(vm.runInContext('formFailure(document.body.innerText)', context), 'site_error');
-  context.Date = class extends Date { static now() { return Date.now() + 56000; } };
+  context.Date = class extends Date { static now() { return Date.now() + 111000; } };
   await vm.runInContext('inspect()', context);
   assert.equal(messages[0].reason, 'site_error');
   assert.equal(JSON.stringify(messages).includes(applicant.nie), false);
@@ -120,10 +120,10 @@ test("slow pages are given the full page timeout before reporting an empty docum
     chrome: {runtime: {sendMessage: async message => {messages.push(message); return {};}}}});
   vm.runInContext(fs.readFileSync(`${__dirname}/classify.js`, 'utf8'), context);
   vm.runInContext(fs.readFileSync(`${__dirname}/content.js`, 'utf8'), context);
-  now += 25000;
+  now += 109000;
   await vm.runInContext('inspect()', context);
   assert.equal(messages.length, 0);
-  now += 31000;
+  now += 2000;
   await vm.runInContext('inspect()', context);
   assert.equal(messages.length, 1);
   assert.equal(messages[0].reason, 'empty_document');
@@ -403,29 +403,29 @@ test("a stalled flow produces a desktop alert without email", async () => {
 test('a runner ends a page that never loads without counting a completed check', async () => {
   const h = await harness({runner: true});
   await h.message({type: 'start', interval: 180});
-  h.advance(60001);
+  h.advance(120001);
   const beforeTimeout = Date.now();
   await h.alarm('icp-page-timeout');
   assert.equal(h.state().pendingAt, null);
   assert.equal(h.state().kind, 'attention');
   assert.equal(h.state().checks, 0);
-  assert.ok(h.state().retryAt >= beforeTimeout + 60001 + 300000);
-  assert.match(h.state().message, /page did not load within 60 seconds on the province page/);
+  assert.ok(h.state().retryAt >= beforeTimeout + 120001 + 300000);
+  assert.match(h.state().message, /page did not load within 120 seconds on the province page/);
   assert.equal(h.alarms.has('icp-timeout'), false);
 });
 
 test('shared Chrome releases a timed-out proxy to the next proxy quickly', async () => {
   const h = await harness({runner: true, sharedBrowser: true});
   await h.message({type: 'start', interval: 180});
-  h.advance(60001);
+  h.advance(120001);
   const beforeTimeout = Date.now();
   await h.alarm('icp-page-timeout');
   assert.equal(h.state().kind, 'attention');
-  assert.ok(h.state().retryAt >= beforeTimeout + 60001 + 29000);
-  assert.ok(h.state().retryAt <= beforeTimeout + 60001 + 31000);
+  assert.ok(h.state().retryAt >= beforeTimeout + 120001 + 29000);
+  assert.ok(h.state().retryAt <= beforeTimeout + 120001 + 31000);
   const scheduled = h.alarms.get('icp-check').scheduledTime;
-  assert.ok(scheduled >= beforeTimeout + 60001 + 29000);
-  assert.ok(scheduled <= beforeTimeout + 60001 + 31000);
+  assert.ok(scheduled >= beforeTimeout + 120001 + 29000);
+  assert.ok(scheduled <= beforeTimeout + 120001 + 31000);
 });
 
 test('shared Chrome uses the short server cooldown after an ICP access rejection', async () => {
@@ -462,7 +462,7 @@ test('a newly reached page gets its own load limit and ignores an older queued t
   await h.message({type: 'start', interval: 180});
   h.advance(40000);
   await h.page('province');
-  h.advance(20001);
+  h.advance(80001);
   await h.alarm('icp-page-timeout');
   assert.equal(h.state().kind, 'checking');
   h.advance(40000);
@@ -476,7 +476,7 @@ test('a page timeout never replaces a completed result or closes a possible-slot
     await h.message({type: 'start', interval: 180});
     await h.throughMenu();
     await h.page('result', kind);
-    h.advance(60001);
+    h.advance(120001);
     await h.alarm('icp-page-timeout');
     assert.equal(h.state().kind, kind);
     assert.equal(h.state().checks, 1);
@@ -1256,7 +1256,7 @@ test('preparing a form cannot overlap with an alarm or repeated popup start', as
   await h.alarm('icp-runner-heartbeat');
   assert.equal(h.permissions.length, 1);
   assert.equal(h.state().pendingAt, null);
-  h.advance(60001);
+  h.advance(120001);
   await h.alarm('icp-page-timeout');
   assert.equal(h.state().preparingAt, null);
   assert.equal(h.state().kind, 'attention');
@@ -1521,7 +1521,7 @@ test('a queued timeout from the finished check cannot abort the next preparation
   await h.alarm('icp-timeout');
   assert.ok(h.state().preparingAt);
   assert.equal(h.state().kind, 'checking');
-  h.advance(240001);
+  h.advance(480001);
   await h.alarm('icp-timeout');
   assert.equal(h.state().preparingAt, null);
   assert.equal(h.state().kind, 'attention');

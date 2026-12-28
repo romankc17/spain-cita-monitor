@@ -148,6 +148,8 @@ class ClientRoster:
                 write_private_json(self.cursor, state['index'])
 
     def next_form(self):
+        if self.database is not None and hasattr(self.database, 'next_form'):
+            return self.database.next_form()
         # A single shared client also works on installations with the original read-only roster.
         if self.database is not None:
             active = enabled_clients(self.read())

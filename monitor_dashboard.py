@@ -120,8 +120,9 @@ def describe_event(message):
             return 'error', 'Local check setup failed', detail
         phase = re.search(r'on the (province|procedure|information|identity|menu|result) page', message)
         detail = f'{phase[1].capitalize()} page' if phase else 'Check did not reach a final availability result'
-        if 'ICP page did not load within 60 seconds' in message:
-            delay = 'Attempt ended after 60 seconds; failure cooldown applies'
+        page_load = re.search(r'ICP page did not load within (\d+) seconds', message)
+        if page_load:
+            delay = f'Attempt ended after {page_load[1]} seconds; failure cooldown applies'
             return 'error', 'Page did not load', f'{detail}. {delay}' if phase else delay
         if 'browser navigation failed' in message:
             return 'error', 'Browser could not load the page', detail
