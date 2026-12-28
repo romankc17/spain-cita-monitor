@@ -927,6 +927,7 @@ class RunnerControllerTest(unittest.TestCase):
             browser = SharedBrowserSession(sessions)
             self.addCleanup(browser.close)
             with patch('proxy_monitor.time.time', return_value=1000) as clock, \
+                    patch('proxy_monitor.random.shuffle'), \
                     patch('proxy_monitor.ProxyOwnership') as owner, \
                     patch('proxy_monitor.subprocess.Popen') as spawn:
                 spawn.return_value.pid = 123
@@ -961,6 +962,7 @@ class RunnerControllerTest(unittest.TestCase):
             started = Mock(pid=456)
             started.poll.return_value = None
             with patch('proxy_monitor.time.time', return_value=1000) as clock, \
+                    patch('proxy_monitor.random.shuffle'), \
                     patch('proxy_monitor.ProxyOwnership'), \
                     patch('proxy_monitor.subprocess.Popen', side_effect=[OSError('startup failed'), started]) as spawn:
                 browser.tick()
@@ -1026,6 +1028,7 @@ class RunnerControllerTest(unittest.TestCase):
             browser = SharedBrowserSession(sessions)
             self.addCleanup(browser.close)
             with patch('proxy_monitor.time.time', return_value=1000), \
+                    patch('proxy_monitor.random.shuffle'), \
                     patch('proxy_ownership.LOCKS', path / 'locks'), \
                     patch('proxy_ownership.subprocess.check_output',
                           side_effect=AssertionError('shared selection must not scan processes')) as scan, \
@@ -1036,6 +1039,21 @@ class RunnerControllerTest(unittest.TestCase):
             self.assertEqual(browser.tag, 'first')
             self.assertIsNotNone(browser.process)
             self.assertEqual(scan.call_count, 0)
+
+    def test_shared_browser_selects_a_random_eligible_proxy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            controller = Controller(path, 3, prepare_ahead=True, shared_browser=True)
+            sessions = [BrowserSession(f'http://user:secret@proxy.example:{port}', Path('/browser'),
+                                       path, 30, controller, tag=tag)
+                        for tag, port in zip(['first', 'second', 'third'], [10008, 10009, 10010])]
+            controller.proxy_order = [session.tag for session in sessions]
+            browser = SharedBrowserSession(sessions)
+            self.addCleanup(browser.close)
+            with patch('proxy_monitor.time.time', return_value=1000), \
+                    patch('proxy_monitor.random.shuffle', side_effect=lambda items: items.reverse()):
+                browser.select_proxy()
+                self.assertEqual(browser.tag, 'third')
 
     def test_shared_browser_profile_disables_chrome_translate(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1207,6 +1225,7 @@ class RunnerControllerTest(unittest.TestCase):
             browser = SharedBrowserSession(sessions)
             self.addCleanup(browser.close)
             with patch('proxy_monitor.time.time', return_value=1000) as clock, \
+                    patch('proxy_monitor.random.shuffle'), \
                     patch('proxy_monitor.ProxyOwnership') as owner, \
                     patch('proxy_monitor.subprocess.Popen') as spawn:
                 spawn.return_value.pid = 123
@@ -1223,7 +1242,8 @@ class RunnerControllerTest(unittest.TestCase):
                 self.assertTrue(controller.acquire_turn('first', 30, 30, 'Madrid')['granted'])
                 clock.return_value = 1100
                 self.assertFalse(browser.acquire_preparation()['granted'])
-                controller.report('first', {'checks': 1, 'running': True, 'kind': 'no_slots', 'lastCheck': 1100000})
+                controller.report('first', {'checks': 1, 'running': True, 'kind': 'no_slots',
+                                            'lastCheck': 1100000, 'lastAttemptAt': 1110000})
                 self.assertFalse(browser.acquire_preparation()['granted'])
                 browser.tick()
                 self.assertIsNone(browser.process)

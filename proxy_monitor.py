@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import platform
+import random
 import re
 import secrets
 import shutil
@@ -675,6 +676,9 @@ class Controller:
         self.prepare_ahead = prepare_ahead
         self.adaptive_pacing = adaptive_pacing
         self.proxy_order = []
+        self._tag_order = None
+        self._tag_order_key = None
+        self._tag_order_until = 0
         self.ready_tags = None
         self.retiring_tags = set()
         self.ready_wait_started = None
@@ -850,6 +854,18 @@ class Controller:
         return max((row.get('sitePauseUntil') or 0 for row in self.saved_statuses.values()), default=0)
 
     def round_robin_order(self):
+        """Random order for shared Chrome pools; deterministic rotation otherwise."""
+        if self.shared_browser:
+            key = tuple(self.proxy_order)
+            now = time.monotonic()
+            if (self._tag_order is None or self._tag_order_key != key or
+                    now >= self._tag_order_until):
+                order = list(self.proxy_order)
+                random.shuffle(order)
+                self._tag_order = order
+                self._tag_order_key = key
+                self._tag_order_until = now + LOCAL_RETRY_MS / 1000
+            return [tag for tag in self._tag_order if not disabled_marker(self.directory, tag).exists()]
         order = self.proxy_order[:]
         if not order:
             return []
@@ -862,8 +878,7 @@ class Controller:
         return [tag for tag in order if not disabled_marker(self.directory, tag).exists()]
 
     def scheduling_order(self):
-        """Strict round-robin over eligible endpoints so no proxy repeats while
-        another enabled endpoint can take the turn."""
+        """Eligible endpoints in selection order (random for shared Chrome pools)."""
         now = round(time.time() * 1000)
         return [tag for tag in self.round_robin_order()
                 if (self.saved_statuses.get(tag, {}).get('quarantineUntil') or 0) <= now]
@@ -895,10 +910,7 @@ class Controller:
         return (latest.get('lastAttemptAt') or 0) > (latest.get('lastCheck') or 0)
 
     def resource_order(self, interval=MIN_CHECK_INTERVAL_SECONDS):
-        """Browser starts and preparations follow the same round-robin cursor as
-        final checks, so every eligible endpoint rotates before any repeats.
-        Successful endpoints stay protected by per-proxy cooldowns, failure
-        backoff and quarantine rather than by absorbing extra turns."""
+        """Eligible endpoints for browser starts and preparations (random when shared)."""
         now = round(time.time() * 1000)
         return [tag for tag in self.round_robin_order()
                 if (self.saved_statuses.get(tag, {}).get('quarantineUntil') or 0) <= now]
@@ -1164,10 +1176,6 @@ class Controller:
                 return {'granted': False, 'retryAt': max(due, now + gap * 1000)}
             if now < due:
                 return {'granted': False, 'retryAt': due}
-            if not self.shared_browser:
-                preferred = self.next_preparation_proxy(now, interval, tag)
-                if preferred is not None and preferred != tag:
-                    return {'granted': False, 'retryAt': now + LOCAL_RETRY_MS}
             active = self.active_flow_count()
             # Reserve the final flow for a prepared menu through the handoff to
             # the availability request. This also serializes the isolated pool.
@@ -1177,9 +1185,14 @@ class Controller:
             if (active >= self.flow_limit or
                     (ready is not None and ready != tag)):
                 return {'granted': False, 'retryAt': max(due, now + LOCAL_RETRY_MS)}
+            if not self.shared_browser:
+                preferred = self.next_preparation_proxy(now, interval, tag)
+                if preferred is not None and preferred != tag:
+                    return {'granted': False, 'retryAt': now + LOCAL_RETRY_MS}
             with try_manual_check(self.directory, tag) as available:
                 if not available:
                     return {'granted': False, 'retryAt': now + gap * 1000}
+            self._tag_order_until = 0
             self.report(tag, {**previous, 'checks': previous.get('checks', 0),
                              'kind': 'checking', 'preparingAt': now,
                              'pendingAt': None, 'lastPreparationAt': now, 'province': province,
@@ -1255,6 +1268,7 @@ class Controller:
                 now = round(time.time() * 1000)
                 if token is None:
                     return {'granted': False, 'retryAt': now + retry_ms}
+            self._tag_order_until = 0
             grant_index = max((row.get('grantIndex', 0) for row in self.saved_statuses.values()), default=0) + 1
             self.report(tag, {**previous, 'checks': previous.get('checks', 0),
                              'kind': previous.get('kind', 'checking'), 'lastAttemptAt': now,
