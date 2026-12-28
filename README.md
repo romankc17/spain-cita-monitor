@@ -51,14 +51,14 @@ Set `ICP_BROWSER_BINARY` instead of `--browser` to choose a browser path permane
 
 Computers using the same `firestore-service-account.json` share data through Firestore (project `spain-cita-monitor`):
 
-- Firestore: proxies, clients (with rotation cursor), booking preferences
+- Firestore: proxies, clients (with rotation cursor), booking preferences, email settings
 - Local SQLite (`tmp/spain-monitor.sqlite3`): scheduler state, cooldowns, logs
 
 Missing Firestore data is seeded once from local files. Restart the monitor after changing proxies or credentials.
 
 ## Notes
 
-- `firestore-service-account.json`, `smtp.json` and personal data files are Git-ignored.
+- `firestore-service-account.json`, `smtp.json` and personal data files are Git-ignored. Email settings entered on the Settings page are stored in Firestore (with a local `smtp.json` mirror), so any computer with the same service-account key sends the same alerts.
 - Settings (location, workers, gap, proxies, clients, booking) are changed in the dashboard; no config file is needed.
 - `SPAIN_FIRESTORE_CREDENTIALS` overrides the Firestore key path; `SPAIN_SQLITE_PATH` forces local SQLite only.
 - A possible slot pauses the shared pool until you release it from the Booking page.

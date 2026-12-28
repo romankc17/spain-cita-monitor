@@ -51,6 +51,7 @@ has `roles/datastore.user` on the project. Firestore documents (collection
 - `proxies` — proxy inventory (tag, url, enabled)
 - `applicants` — client roster and its rotation cursor
 - `preferences` — booking preferences and the one-use preparation approval
+- `email` — Gmail sender, app password and alert recipient entered on the Settings page
 
 Missing documents are seeded once from the local SQLite data and
 `applicants.json`/`proxies.txt`.

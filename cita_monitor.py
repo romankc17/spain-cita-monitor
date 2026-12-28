@@ -537,14 +537,48 @@ def email_settings_path(config_path=None):
     return Path(config_path) if config_path is not None else SMTP_CONFIG_PATH
 
 
-def load_email_settings(config_path=None):
-    path = email_settings_path(config_path)
+def _shared_email_store(config_path=None):
+    """Firestore backs the shared email settings when the default file is used."""
+    if email_settings_path(config_path) != SMTP_CONFIG_PATH or os.environ.get("SPAIN_SQLITE_PATH"):
+        return None
     try:
-        config = json.loads(path.read_text(encoding="utf-8"))
+        from firestore_database import FirestoreStore, configured
+    except ImportError:
+        return None
+    return FirestoreStore() if configured() else None
+
+
+def _email_config_data(config_path=None):
+    path = email_settings_path(config_path)
+    store = _shared_email_store(config_path)
+    if store is not None:
+        try:
+            shared = store.read("email")
+        except OSError:
+            shared = None
+        if isinstance(shared, dict) and shared:
+            return shared
+        if shared is None:
+            try:
+                local = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, TypeError):
+                local = None
+            if isinstance(local, dict) and local:
+                try:
+                    store.seed("email", local)
+                except OSError:
+                    pass
+                return local
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
-        config = {}
-    if not isinstance(config, dict):
-        config = {}
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def load_email_settings(config_path=None):
+    config = _email_config_data(config_path)
     sender = config.get("username") if isinstance(config.get("username"), str) else ""
     recipient = config.get("recipient") if isinstance(config.get("recipient"), str) else ""
     host = config.get("host") if isinstance(config.get("host"), str) and config.get("host") else "smtp.gmail.com"
@@ -565,13 +599,7 @@ def save_email_settings(sender, password, recipient, config_path=None):
             raise ValueError(f"Enter a valid {label}.")
     if supplied and (not 8 <= len(supplied) <= 128 or not supplied.isprintable()):
         raise ValueError("Enter a valid Gmail app password.")
-    existing = {}
-    try:
-        loaded = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(loaded, dict):
-            existing = loaded
-    except (OSError, ValueError, TypeError):
-        existing = {}
+    existing = _email_config_data(config_path)
     if not supplied:
         previous = existing.get("password")
         supplied = previous.strip() if isinstance(previous, str) else ""
@@ -579,6 +607,9 @@ def save_email_settings(sender, password, recipient, config_path=None):
             raise ValueError("Enter the Gmail app password.")
     config = {"host": "smtp.gmail.com", "port": 587, "username": sender,
               "password": supplied, "recipient": recipient}
+    shared = _shared_email_store(config_path)
+    if shared is not None:
+        shared.mutate("email", lambda _current, _active: config)
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(prefix=".smtp-", dir=path.parent)
     try:
@@ -594,13 +625,12 @@ def save_email_settings(sender, password, recipient, config_path=None):
 
 def send_slot_email(message, config_path=None, *,
                     subject="Possible Spain TIE appointment available"):
-    config_path = email_settings_path(config_path)
-    if not config_path.exists():
+    config = _email_config_data(config_path)
+    if not config:
         log("email", "Email alerts disabled: smtp.json is missing.", C.YELLOW)
         return False
     try:
-        config = json.loads(config_path.read_text(encoding="utf-8"))
-        if not isinstance(config, dict) or any(
+        if any(
             not isinstance(config.get(key), str) or not config[key].strip()
             for key in ("host", "username", "password", "recipient")
         ):

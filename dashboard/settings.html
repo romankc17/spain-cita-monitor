@@ -59,7 +59,7 @@
               <input name="password" type="password" maxlength="128" autocomplete="new-password" placeholder="16-character Google app password">
             </label>
           </div>
-          <p class="settings-help">Gmail requires an app password, not your normal Google password. Turn on 2-Step Verification, then create one under Google Account → Security → App passwords. The password is stored only in this private file: <code>smtp.json</code>.</p>
+          <p class="settings-help">Gmail requires an app password, not your normal Google password. Turn on 2-Step Verification, then create one under Google Account → Security → App passwords. The password is stored in your private Firestore shared settings (and mirrored locally in <code>smtp.json</code>), so other computers using the same service account can send alerts.</p>
           <div class="form-actions">
             <button type="submit" class="primary" id="save-email" disabled>Save email settings</button>
             <button type="button" id="test-email" disabled>Send test email</button>
