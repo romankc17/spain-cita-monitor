@@ -1,0 +1,49 @@
+name: Desktop installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            bundles: app,dmg
+          - os: macos-13
+            bundles: app,dmg
+          - os: ubuntu-22.04
+            bundles: deb,appimage
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - name: Install Python build tools
+        run: python -m pip install -r requirements.txt pyinstaller
+      - name: Build bundled sidecar
+        run: python desktop/build_sidecar.py
+      - name: Build desktop installer
+        run: npx --yes @tauri-apps/cli@^2 build --bundles ${{ matrix.bundles }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spain-cita-monitor-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            desktop/target/release/bundle/macos/*.dmg
+            desktop/target/release/bundle/dmg/*.dmg
+            desktop/target/release/bundle/deb/*.deb
+            desktop/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error

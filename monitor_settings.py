@@ -16,7 +16,8 @@ SESSION_PROXY_HOSTS = {'isp.decodo.com', 'es.decodo.com', 'geo.g-w.info', 'pr.ox
 
 
 def monitor_runtime():
-    root = Path(__file__).resolve().parent
+    from monitor_paths import ROOT
+    root = ROOT
     # Reuse existing profiles, cooldowns and history when upgrading.
     for name in ('monitor', 'proxy-monitor-madrid', 'proxy-monitor-barcelona'):
         directory = root / 'tmp' / name

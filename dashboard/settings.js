@@ -2,6 +2,7 @@ const byId = id => document.getElementById(id);
 const form = byId('email-form');
 const fields = form.querySelector('fieldset');
 const scheduleForm = byId('schedule-form');
+const firestoreForm = byId('firestore-form');
 const scheduleFields = scheduleForm.querySelector('fieldset');
 let token = '';
 let configured = false;
@@ -166,8 +167,72 @@ scheduleForm.addEventListener('submit', async event => {
   }
 });
 
+function firestoreFeedback(message, error = false) {
+  const node = byId('firestore-feedback');
+  node.textContent = message;
+  node.hidden = !message;
+  node.classList.toggle('error', error);
+}
+
+function renderFirestore(status) {
+  byId('firestore-status').textContent = status.configured
+    ? `Connected to Firestore${status.project ? ' project ' + status.project : ''}.`
+    : 'Local SQLite only. Upload the Firestore key to share proxies, clients and settings.';
+}
+
+async function loadFirestore() {
+  try {
+    const response = await fetch('/api/firestore-key', {
+      headers: { 'X-Dashboard-Token': token }, cache: 'no-store', signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) throw Error();
+    renderFirestore(await response.json());
+  } catch {
+    byId('firestore-status').textContent = 'Could not load shared data status.';
+  }
+}
+
+firestoreForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  firestoreFeedback('');
+  const file = firestoreForm.elements.key.files[0];
+  if (!file) {
+    firestoreFeedback('Choose the Firestore service-account JSON key file.', true);
+    return;
+  }
+  let credentials;
+  try {
+    credentials = JSON.parse(await file.text());
+  } catch {
+    firestoreFeedback('That file is not valid JSON. Choose the service-account key file.', true);
+    return;
+  }
+  firestoreForm.elements.key.disabled = true;
+  byId('save-firestore').disabled = true;
+  byId('firestore-state').textContent = 'Saving…';
+  try {
+    const { ok, data } = await post('/api/firestore-key', { credentials });
+    if (!ok) {
+      firestoreFeedback(data.message || 'Could not save the Firestore key.', true);
+      return;
+    }
+    renderFirestore(data.status);
+    firestoreFeedback(data.message || 'Firestore key saved.');
+    firestoreForm.reset();
+  } catch {
+    firestoreFeedback('Could not confirm the Firestore key. Check the dashboard connection.', true);
+  } finally {
+    firestoreForm.elements.key.disabled = false;
+    byId('save-firestore').disabled = false;
+    byId('firestore-state').textContent = '';
+  }
+});
+
 async function start() {
   await load();
-  if (token) await loadSchedule();
+  if (token) {
+    await loadSchedule();
+    await loadFirestore();
+  }
 }
 start();

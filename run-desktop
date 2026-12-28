@@ -1,8 +1,15 @@
 #!/bin/sh
 set -e
-cd "$(dirname "$0")/desktop"
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT"
 if ! command -v cargo >/dev/null 2>&1 && [ -x "$HOME/.cargo/bin/cargo" ]; then
   PATH="$HOME/.cargo/bin:$PATH"
   export PATH
 fi
+PYTHON="${PYTHON:-python3}"
+TRIPLE="$(rustc -vV | awk '/^host: /{print $2}')"
+if [ ! -x "desktop/binaries/spain-monitor-$TRIPLE" ]; then
+  "$PYTHON" desktop/build_sidecar.py
+fi
+cd desktop
 exec cargo run --release

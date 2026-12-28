@@ -58,12 +58,17 @@ fn project_root() -> PathBuf {
     manifest.parent().map(Path::to_path_buf).unwrap_or(manifest)
 }
 
-fn spawn_dashboard(root: &Path) -> Result<Child, String> {
-    let python = std::env::var("SPAIN_PYTHON").unwrap_or_else(|_| "python3".to_string());
-    let log = root.join("tmp").join("desktop-launcher.log");
-    if let Some(parent) = log.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
+fn bundled_sidecar() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let directory = exe.parent()?;
+    let name = if cfg!(windows) { "spain-monitor.exe" } else { "spain-monitor" };
+    let candidate = directory.join(name);
+    candidate.is_file().then_some(candidate)
+}
+
+fn spawn_dashboard(root: &Path, data_dir: &Path) -> Result<Child, String> {
+    let log = data_dir.join("launcher.log");
+    let _ = std::fs::create_dir_all(data_dir);
     let output = OpenOptions::new()
         .create(true)
         .append(true)
@@ -72,15 +77,23 @@ fn spawn_dashboard(root: &Path) -> Result<Child, String> {
     let errors = output
         .try_clone()
         .map_err(|error| format!("Could not prepare the launcher log: {error}"))?;
-    Command::new(&python)
-        .arg("setup_monitor.py")
+    let mut command = if let Some(sidecar) = bundled_sidecar() {
+        let mut command = Command::new(sidecar);
+        command.env("SPAIN_MONITOR_HOME", data_dir);
+        command
+    } else {
+        let python = std::env::var("SPAIN_PYTHON").unwrap_or_else(|_| "python3".to_string());
+        let mut command = Command::new(&python);
+        command.arg("setup_monitor.py").current_dir(root);
+        command
+    };
+    command
         .arg("--no-browser")
-        .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::from(output))
         .stderr(Stdio::from(errors))
         .spawn()
-        .map_err(|error| format!("Could not run {python} setup_monitor.py: {error}"))
+        .map_err(|error| format!("Could not start the Spain Cita Monitor backend: {error}"))
 }
 
 fn js_string(value: &str) -> String {
@@ -112,7 +125,12 @@ fn launch(app: tauri::AppHandle) {
         return;
     }
     let root = project_root();
-    match spawn_dashboard(&root) {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| root.join("tmp/desktop-data"));
+    let _ = std::fs::create_dir_all(&data_dir);
+    match spawn_dashboard(&root, &data_dir) {
         Ok(child) => {
             if let Some(state) = app.try_state::<Launcher>() {
                 if let Ok(mut slot) = state.0.lock() {
@@ -136,7 +154,7 @@ fn launch(app: tauri::AppHandle) {
     let message = format!(
         "The dashboard did not become ready within {} seconds. See {}.",
         STARTUP_TIMEOUT.as_secs(),
-        root.join("tmp/desktop-launcher.log").display()
+        data_dir.join("launcher.log").display()
     );
     let _ = window.eval(format!("window.showError({})", js_string(&message)));
 }

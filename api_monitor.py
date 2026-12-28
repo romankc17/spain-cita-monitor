@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 import requests
 
 from direct_http import KNOWN_CONTENT_TYPES, assess_response, availability_path, direct_check, offered_date, response_support_id
+from monitor_paths import ROOT
 from monitor_settings import disabled_marker, lock_proxy_settings
 
 
@@ -21,7 +22,7 @@ MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
 MAX_ENCODED_BYTES = ((MAX_DOCUMENT_BYTES + 2) // 3) * 4
 RESULT_FIELDS = {'province', 'url', 'status', 'contentType', 'bodyBase64', 'elapsedMs', 'fieldCount'}
 OUTCOMES = {'no_slots', 'clave_only', 'possible_slots', 'attention', 'blocked', 'http_error', 'redirect'}
-VERIFIED_CA_BUNDLE = Path(__file__).resolve().parent / 'tmp/direct-http-tls/verified-ca-bundle.pem'
+VERIFIED_CA_BUNDLE = ROOT / 'tmp/direct-http-tls/verified-ca-bundle.pem'
 
 
 class ApiCheckError(RuntimeError):

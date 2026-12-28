@@ -14,6 +14,7 @@ from pathlib import Path
 import requests
 
 from cita_monitor import send_slot_email
+from monitor_paths import ROOT
 from client_roster import ClientRoster, enabled_clients
 
 
@@ -241,7 +242,7 @@ if __name__ == "__main__":
     parser.add_argument("--allow-applicant", action="store_true",
                         help="Allow this extension to read saved clients for official ICP forms")
     args = parser.parse_args()
-    with make_server(args.extension_id, applicant_file=Path(__file__).with_name("applicants.json")
+    with make_server(args.extension_id, applicant_file=ROOT / "applicants.json"
                      if args.allow_applicant else None) as server:
         print("ICP email bridge listening on 127.0.0.1:8765; only the configured extension is allowed.", flush=True)
         try:

@@ -9,7 +9,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 from monitor_settings import SESSION_PROXY_HOSTS
 
-ROOT = Path(__file__).resolve().parent
+from monitor_paths import ROOT
+
 LOCKS = ROOT / 'tmp/proxy-browser-locks'
 
 

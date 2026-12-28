@@ -8,7 +8,8 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-ROOT = Path(__file__).resolve().parent
+from monitor_paths import ROOT
+
 CREDENTIALS = ROOT / 'firestore-service-account.json'
 COLLECTION = 'monitor'
 CACHE_SECONDS = 15

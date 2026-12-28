@@ -14,7 +14,8 @@ from uuid import uuid4
 
 from monitor_settings import SESSION_PROXY_HOSTS
 
-ROOT = Path(__file__).resolve().parent
+from monitor_paths import ROOT
+
 SQLITE_PATH = ROOT / 'tmp' / 'spain-monitor.sqlite3'
 INFINITY = 10**18
 

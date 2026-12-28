@@ -35,7 +35,8 @@ from monitor_settings import (MIN_CHECK_INTERVAL_SECONDS, SESSION_PROXY_HOSTS, a
                               lock_proxy_settings, quarantine_reset_path, read_countdown_reset, read_location, read_quarantine_reset, read_schedule_settings,
                               set_proxies_disabled, try_manual_check)
 
-ROOT = Path(__file__).resolve().parent
+from monitor_paths import ROOT
+
 STATUS_FIELDS = {"running", "pendingAt", "preparingAt", "kind", "checks", "lastCheck", "message",
                  "failures", "retryAt", "emailError", "phase", "nextCheckAt", "province", "warmUntil", "resetAppliedAt", "browserOpenedAt",
                  "renderedEvidence", "staticResourceFilter", "bookingStage", "bookingReference",

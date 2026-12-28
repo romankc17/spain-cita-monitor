@@ -526,7 +526,9 @@ def load_roster(path):
     return data
 
 
-SMTP_CONFIG_PATH = Path(__file__).resolve().with_name("smtp.json")
+from monitor_paths import ROOT as _APP_ROOT
+
+SMTP_CONFIG_PATH = _APP_ROOT / "smtp.json"
 EMAIL_ADDRESS_PATTERN = re.compile(
     r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
     r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$"

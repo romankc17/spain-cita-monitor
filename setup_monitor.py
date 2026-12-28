@@ -9,13 +9,17 @@ import subprocess
 import sys
 import tempfile
 import webbrowser
+import zipfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+from monitor_paths import FROZEN, ROOT
+
 VENV = ROOT / '.venv'
 
 
 def install_dependencies():
+    if FROZEN:
+        return
     python = VENV / 'bin/python'
     if not python.exists():
         subprocess.run([sys.executable, '-m', 'venv', str(VENV)], check=True)
@@ -32,6 +36,24 @@ def connect():
     database.check()
     print('Connected to the local Spain Monitor database.', flush=True)
     return database
+
+
+def extract_archive(archive, destination):
+    if sys.platform == 'darwin':
+        # Preserve executable permissions and framework symlinks on macOS.
+        subprocess.run(['ditto', '-x', '-k', archive, destination], check=True)
+        return
+    with zipfile.ZipFile(archive) as bundle:
+        for info in bundle.infolist():
+            target = destination / info.filename
+            if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.symlink_to(bundle.read(info).decode())
+                continue
+            bundle.extract(info, destination)
+            permissions = (info.external_attr >> 16) & 0o777
+            if permissions and target.is_file():
+                target.chmod(permissions)
 
 
 def install_browser():
@@ -70,10 +92,7 @@ def install_browser():
             download.raise_for_status()
             for chunk in download.iter_content(1024 * 1024):
                 stream.write(chunk)
-        # Preserve executable permissions and framework symlinks on macOS.
-        command = (['ditto', '-x', '-k', archive, staging] if sys.platform == 'darwin'
-                   else ['unzip', '-q', archive, '-d', staging])
-        subprocess.run(command, check=True)
+        extract_archive(archive, staging)
         if not (staging / folder / executable).is_file():
             raise SystemExit('The Chrome download is incomplete.')
         (staging / folder).rename(destination / folder)
@@ -167,9 +186,17 @@ def main():
             print('No graphical session detected (DISPLAY/WAYLAND_DISPLAY); start from a Linux desktop to launch Chrome.', flush=True)
         from notification_bridge import applicant_for_form
 
-        print(f'Loaded {len(database.monitor_proxies())} proxies from the local database for {label}.', flush=True)
-        applicant_for_form(database.read_applicants())
-        print('Verified the shared applicant record.')
+        try:
+            proxies = database.monitor_proxies()
+        except ValueError as error:
+            proxies = []
+            print(f'Proxy list: {error}', flush=True)
+        print(f'Loaded {len(proxies)} proxies from the shared database for {label}.', flush=True)
+        try:
+            applicant_for_form(database.read_applicants())
+            print('Verified the shared applicant record.')
+        except ValueError as error:
+            print(f'Applicant record: {error}', flush=True)
         print(f'Interval: {interval} seconds.')
         print('Setup verified. Run again without --check to open the dashboard.')
         return

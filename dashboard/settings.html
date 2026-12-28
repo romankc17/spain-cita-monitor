@@ -69,6 +69,23 @@
         </fieldset>
       </form>
     </section>
+    <section class="booking-form-panel" aria-labelledby="firestore-title">
+      <div class="panel-heading">
+        <h2 id="firestore-title">Shared data (Firestore)</h2>
+        <p id="firestore-status">Loading shared data status…</p>
+      </div>
+      <form id="firestore-form" autocomplete="off">
+        <label class="wide">Firestore service-account JSON key
+          <input name="key" type="file" accept="application/json,.json">
+        </label>
+        <p class="settings-help">Proxies, clients, booking preferences and email settings are shared through Firestore. Upload the service-account key file to connect this device. It is stored privately in the app data folder (mode 600). Restart the app after changing it.</p>
+        <div class="form-actions">
+          <button type="submit" class="primary" id="save-firestore">Save Firestore key</button>
+          <span id="firestore-state" role="status"></span>
+        </div>
+        <p id="firestore-feedback" role="status" hidden></p>
+      </form>
+    </section>
     <section class="booking-form-panel" aria-labelledby="guide-title">
       <div class="panel-heading">
         <h2 id="guide-title">How alerts are sent</h2>

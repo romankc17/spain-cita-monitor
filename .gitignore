@@ -35,3 +35,4 @@ firestore-service-account.json
 # Rust desktop wrapper build output.
 desktop/target/
 desktop/gen/
+desktop/binaries/

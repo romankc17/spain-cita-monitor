@@ -11,6 +11,7 @@ import secrets
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import re
 import time
@@ -33,7 +34,8 @@ from sqlite_database import open_database
 from monitor_alerts import alert_status, check_alerts, public_evidence, read_json
 from proxy_monitor import downloaded_browser
 
-ROOT = Path(__file__).resolve().parent
+from monitor_paths import FROZEN, ROOT
+
 MODES = {'checking', 'cooldown', 'waiting', 'waiting_for_browser', 'starting', 'stopped', 'possible_slots'}
 PHASES = {'province', 'procedure', 'information', 'identity', 'menu', 'result'}
 BOOKING_STAGES = {'office', 'contact', 'offer', 'selected', 'confirming', 'sms', 'receipt', 'booked', 'manual'}
@@ -697,6 +699,43 @@ def proxy_history(runtime, identifier):
     return sorted(unique.values(), key=lambda event: event['time'], reverse=True)[:200]
 
 
+def firestore_key_status(path=None):
+    path = Path(path) if path is not None else ROOT / 'firestore-service-account.json'
+    source = os.environ.get('SPAIN_FIRESTORE_CREDENTIALS')
+    target = Path(source) if source else path
+    project = None
+    if target.is_file():
+        try:
+            data = json.loads(target.read_text())
+            if isinstance(data, dict) and isinstance(data.get('project_id'), str):
+                project = data['project_id']
+        except (OSError, ValueError):
+            project = None
+    return {'configured': target.is_file(), 'project': project}
+
+
+def save_firestore_key(document, path=None):
+    if not isinstance(document, dict) or document.get('type') != 'service_account':
+        raise ValueError('Choose the Firestore service-account JSON key file.')
+    for field in ('project_id', 'private_key_id', 'private_key', 'client_email', 'token_uri'):
+        if not isinstance(document.get(field), str) or not document[field].strip():
+            raise ValueError('The service-account key file is incomplete.')
+    if not document['private_key'].startswith('-----BEGIN PRIVATE KEY-----'):
+        raise ValueError('The service-account key is not a valid private key file.')
+    path = Path(path) if path is not None else ROOT / 'firestore-service-account.json'
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    descriptor, temporary = tempfile.mkstemp(prefix='.firestore-', dir=path.parent)
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
+            json.dump(document, stream, indent=2)
+            stream.write('\n')
+        Path(temporary).chmod(0o600)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+    return firestore_key_status(path)
+
+
 class MonitorUnavailable(ValueError):
     """A startup problem safe to show in the dashboard."""
 
@@ -716,10 +755,15 @@ class MonitorControl:
             self.binary = Path(settings['browser']).expanduser().resolve()
         else:
             self.binary = downloaded_browser() or ROOT / 'tmp/chrome-for-testing-157'
-        self.runner_arguments = [str(ROOT / 'proxy_monitor.py'), '--province', runtime_province(self.runtime)]
+        self.runner_arguments = [*(['--monitor'] if FROZEN else [str(ROOT / 'proxy_monitor.py')]),
+                                 '--province', runtime_province(self.runtime)]
         if shared_database is not None:
             self.runner_arguments.insert(1, '--require-shared')
         self.runtime_arguments = ['--runtime-dir', str(self.runtime), '--browser', str(self.binary)]
+
+    @staticmethod
+    def runner_command(arguments):
+        return [sys.executable, *arguments] if FROZEN else [sys.executable, '-u', *arguments]
 
     def restart_soon(self, wait=20):
         try:
@@ -1112,7 +1156,7 @@ class MonitorControl:
                 arguments.extend(['--interval', str(self.interval), *self.runtime_arguments])
                 self.runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
                 with (self.runtime / 'monitor.log').open('a') as log:
-                    self.process = subprocess.Popen([sys.executable, '-u', *arguments], cwd=ROOT,
+                    self.process = subprocess.Popen(self.runner_command(arguments), cwd=ROOT,
                         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
                         env={**os.environ, 'ICP_DASHBOARD_ALERTS': '1'})
                 (self.runtime / 'dashboard-paused.json').unlink(missing_ok=True)
@@ -1176,7 +1220,7 @@ class MonitorControl:
                 with log_path.open('a') as log:
                     log_path.chmod(0o600)
                     self.manual_processes[tag] = subprocess.Popen(
-                        [sys.executable, '-u', *self.runner_arguments, '--inspect-proxy', tag, *self.runtime_arguments],
+                        self.runner_command([*self.runner_arguments, '--inspect-proxy', tag, *self.runtime_arguments]),
                         cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                         start_new_session=True)
                 return f"{row['label']} browser opening requested."
@@ -1353,6 +1397,23 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 logging.exception('Scheduling settings update failed')
                 self.json_reply(503, {'message': 'Could not save the scheduling settings.'})
             return
+        if self.path == '/api/firestore-key':
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                if not 0 < length <= 16384:
+                    raise ValueError('Invalid Firestore key size.')
+                data = json.loads(self.rfile.read(length))
+                if not isinstance(data, dict) or set(data) != {'credentials'}:
+                    raise ValueError('Choose the Firestore service-account JSON key file.')
+                status = save_firestore_key(data['credentials'], self.server.firestore_key_path)
+                self.json_reply(200, {'status': status, 'message': 'Firestore key saved. Restart the dashboard and monitor to use it.'})
+            except (ValueError, TypeError) as error:
+                message = str(error) if isinstance(error, ValueError) and not isinstance(error, json.JSONDecodeError) else 'Choose the Firestore service-account JSON key file.'
+                self.json_reply(400, {'message': message})
+            except OSError:
+                logging.exception('Firestore key update failed')
+                self.json_reply(503, {'message': 'Could not save the Firestore key.'})
+            return
         if self.path == '/api/email-settings':
             try:
                 length = int(self.headers.get('Content-Length', '0'))
@@ -1481,6 +1542,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     return
                 self.json_reply(200, load_email_settings(self.server.email_config_path))
                 return
+            if path == '/api/firestore-key':
+                if not secrets.compare_digest(self.headers.get('X-Dashboard-Token', ''), self.server.token):
+                    self.send_error(403)
+                    return
+                self.json_reply(200, firestore_key_status(self.server.firestore_key_path))
+                return
             if path == '/api/schedule-settings':
                 if not secrets.compare_digest(self.headers.get('X-Dashboard-Token', ''), self.server.token):
                     self.send_error(403)
@@ -1552,6 +1619,7 @@ def make_server(runtime, port=8766, *, tailnet_origin=None, shared_database=None
     server.shared_database = shared_database
     server.clients = ClientRoster(ROOT / 'applicants.json', shared_database)
     server.email_config_path = ROOT / 'smtp.json'
+    server.firestore_key_path = ROOT / 'firestore-service-account.json'
     server.token = secrets.token_urlsafe(32)
     server.tailnet_origin = tailnet_origin
     return server

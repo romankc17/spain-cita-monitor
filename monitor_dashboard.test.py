@@ -1206,6 +1206,33 @@ class DashboardHttpTest(unittest.TestCase):
         with patch('monitor_dashboard.send_slot_email', return_value=False):
             self.assertEqual(self.request('/api/email-test', headers, b'{}')[0], 502)
 
+    def test_firestore_key_upload_validates_and_saves_privately(self):
+        path = Path(self.temp.name) / 'firestore-service-account.json'
+        self.server.firestore_key_path = path
+        headers = {'Origin': self.base, 'X-Dashboard-Token': self.server.token}
+        self.assertEqual(self.request('/api/firestore-key')[0], 403)
+        code, body = self.request('/api/firestore-key', headers)
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body), {'configured': False, 'project': None})
+        key = {'type': 'service_account', 'project_id': 'spain-cita-monitor',
+               'private_key_id': 'abc123', 'private_key': '-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----\n',
+               'client_email': 'spain-monitor@spain-cita-monitor.iam.gserviceaccount.com',
+               'token_uri': 'https://oauth2.googleapis.com/token'}
+        for payload in ({'credentials': 'not-a-dict'}, {'credentials': {**key, 'type': 'other'}},
+                        {'credentials': {k: v for k, v in key.items() if k != 'private_key'}},
+                        {'credentials': {**key, 'private_key': 'invalid'}}, {'other': key}):
+            self.assertEqual(self.request('/api/firestore-key', headers, json.dumps(payload).encode())[0], 400)
+        self.assertFalse(path.exists())
+        self.assertEqual(self.request('/api/firestore-key', {'Origin': self.base},
+                                      json.dumps({'credentials': key}).encode())[0], 403)
+        code, body = self.request('/api/firestore-key', headers, json.dumps({'credentials': key}).encode())
+        self.assertEqual(code, 200)
+        result = json.loads(body)
+        self.assertEqual(result['status'], {'configured': True, 'project': 'spain-cita-monitor'})
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(path.read_text()), key)
+        self.assertNotIn(b'PRIVATE KEY', body)
+
     def test_schedule_settings_validate_and_apply_to_runtime(self):
         headers = {'Origin': self.base, 'X-Dashboard-Token': self.server.token}
         self.assertEqual(self.request('/api/schedule-settings')[0], 403)

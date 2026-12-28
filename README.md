@@ -39,15 +39,19 @@ python3 proxy_monitor.py --status --runtime-dir tmp/proxy-monitor-madrid
 
 Set `ICP_BROWSER_BINARY` instead of `--browser` to choose a browser path permanently.
 
-## Desktop app (optional)
+## Installable desktop app
 
-Requires Rust (`curl https://sh.rustup.rs -sSf | sh`).
+Build an installer on macOS or Linux (needs Rust, Node and the Python requirements):
 
 ```bash
-./run-desktop
+./build-desktop
 ```
 
-Builds a small native window that starts the dashboard and opens it. Linux also needs WebKitGTK (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`) plus the Chrome libraries above.
+The installer is written under `desktop/target/release/bundle/` (`.dmg` on macOS, `.deb` / `.AppImage` on Linux). Install it and open **Spain Cita Monitor**; it starts the dashboard in its own window and downloads Chrome for Testing on first run, so the target computer needs neither Python nor Chrome.
+
+The build bundles `firestore-service-account.json` when it exists in the project root, so a privately built installer connects to Firestore immediately — do not upload a key-bundled installer to a public release. Installers built without the key start in local SQLite mode: open **Settings → Shared data (Firestore)** and upload the key file, then restart the app.
+
+`./run-desktop` runs the app from source without building an installer. Linux needs WebKitGTK (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`) plus the Chrome libraries above. GitHub Actions builds keyless installers for macOS arm64/x64 and Linux x64 (`.github/workflows/desktop.yml`).
 
 ## Dashboard pages
 
