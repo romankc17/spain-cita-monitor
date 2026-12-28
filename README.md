@@ -5,7 +5,14 @@ Checks the Spanish ICP site for TIE fingerprint appointments and alerts you when
 ## Requirements
 
 - macOS or Linux with Python 3.10+ and a graphical desktop
-- On Linux: `unzip` and Chromium system libraries (e.g. `libnss3`, `libgbm1`, `libasound2`, `libxkbcommon0`, `libxcomposite1`, `libxdamage1`, `libxrandr2`, `libcups2`); `./run-monitor --check` lists missing ones and the install command
+- Linux needs `unzip` and the Chromium system libraries. Run `./run-monitor --check` once: it tells you which are missing and prints the install command for your package manager (`apt-get`, `dnf` or `pacman`).
+
+Linux quick install (Debian/Ubuntu):
+
+```bash
+sudo apt-get install -y unzip libnss3 libatk1.0-0 libatk-bridge2.0-0 libgbm1 libasound2 \
+  libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 libcups2 libpango-1.0-0 libcairo2 libatspi2.0-0 libxfixes3
+```
 
 ## Run on the main computer
 
@@ -13,15 +20,18 @@ Checks the Spanish ICP site for TIE fingerprint appointments and alerts you when
 ./run-monitor
 ```
 
-The launcher creates `.venv`, installs `requirements.txt`, downloads Chrome for Testing 157 into `tmp/chrome-for-testing-157`, and opens the dashboard at **http://127.0.0.1:8766**.
+The launcher creates `.venv`, installs `requirements.txt`, downloads Chrome for Testing 157 for your OS/CPU into `tmp/chrome-for-testing-157`, and opens the dashboard at **http://127.0.0.1:8766**. On Linux, start it from a graphical desktop session (X11 or Wayland, `DISPLAY`/`WAYLAND_DISPLAY` set); use Xvfb on a headless server.
 
 Useful commands:
 
 ```bash
-./run-monitor --check          # verify setup without opening the dashboard
+./run-monitor --check          # verify setup, Chrome libraries and configuration
+./run-monitor --browser /path/to/chrome   # use an existing Chrome/Chromium instead
 python3 -u proxy_monitor.py --interval 30   # standalone CLI runner
 python3 proxy_monitor.py --status --runtime-dir tmp/proxy-monitor-madrid
 ```
+
+Set `ICP_BROWSER_BINARY` instead of `--browser` to choose a browser path permanently.
 
 Dashboard pages:
 
@@ -32,6 +42,8 @@ Dashboard pages:
 - **http://127.0.0.1:8766/settings** — worker count, check gap and email settings
 
 ## Run on another computer
+
+Works the same way on macOS or Linux.
 
 1. Clone the repository and copy `firestore-service-account.json` from the main computer into the project root (keep it private, mode `600`).
 2. Run `./run-monitor` and open http://127.0.0.1:8766.
