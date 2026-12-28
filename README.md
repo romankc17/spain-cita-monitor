@@ -41,6 +41,8 @@ Set `ICP_BROWSER_BINARY` instead of `--browser` to choose a browser path permane
 
 ## Installable desktop app
 
+Download installers from the [latest GitHub release](https://github.com/romankc17/spain-cita-monitor/releases/latest) (`.dmg` for macOS arm64 or x64, `.deb` / `.AppImage` for Linux). These installers do not include the Firestore key, so after installing open **Settings → Shared data (Firestore)** and upload your `firestore-service-account.json`, then restart the app. The app downloads Chrome for Testing on first run.
+
 Build an installer on macOS or Linux (needs Rust, Node and the Python requirements):
 
 ```bash
