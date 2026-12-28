@@ -31,6 +31,7 @@ from monitor_settings import (initialize_location, lock_proxy_settings, monitor_
                               runtime_province, write_schedule_settings)
 from sqlite_database import open_database
 from monitor_alerts import alert_status, check_alerts, public_evidence, read_json
+from proxy_monitor import downloaded_browser
 
 ROOT = Path(__file__).resolve().parent
 MODES = {'checking', 'cooldown', 'waiting', 'waiting_for_browser', 'starting', 'stopped', 'possible_slots'}
@@ -711,9 +712,10 @@ class MonitorControl:
         self.categories_path = self.runtime / 'proxy-categories.json'
         self.process = None
         self.manual_processes = {}
-        self.binary = ROOT / 'tmp/chrome-for-testing-157/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'
         if settings.get('browser'):
             self.binary = Path(settings['browser']).expanduser().resolve()
+        else:
+            self.binary = downloaded_browser() or ROOT / 'tmp/chrome-for-testing-157'
         self.runner_arguments = [str(ROOT / 'proxy_monitor.py'), '--province', runtime_province(self.runtime)]
         if shared_database is not None:
             self.runner_arguments.insert(1, '--require-shared')

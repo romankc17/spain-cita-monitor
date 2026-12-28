@@ -7,12 +7,14 @@ import json
 import logging
 import math
 import os
+import platform
 import re
 import secrets
 import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -502,6 +504,24 @@ def next_extension_version(base, previous=None):
     raise ValueError('Extension version space exhausted')
 
 
+def downloaded_browser():
+    """Locate the Chrome for Testing download that ./run-monitor installed."""
+    machine = platform.machine().lower()
+    arm = machine in {'arm64', 'aarch64'}
+    if sys.platform == 'darwin':
+        target = 'mac-arm64' if arm else 'mac-x64'
+        executable = 'Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'
+    elif sys.platform.startswith('linux'):
+        if machine not in {'x86_64', 'amd64', 'aarch64', 'arm64'}:
+            return None
+        target = 'linux-arm64' if arm else 'linux64'
+        executable = 'chrome'
+    else:
+        return None
+    candidate = ROOT / 'tmp/chrome-for-testing-157' / f'chrome-{target}' / executable
+    return candidate if candidate.is_file() and os.access(candidate, os.X_OK) else None
+
+
 def browser_binary(explicit=None):
     if explicit:
         binary = Path(explicit).expanduser().resolve()
@@ -510,8 +530,14 @@ def browser_binary(explicit=None):
         if binary.name == 'Google Chrome':
             raise ValueError('Use Chrome for Testing or Chromium; branded Chrome does not load the runner extension')
         return binary
-    cache = Path.home() / 'Library/Caches/ms-playwright'
-    candidates = list(cache.glob('chromium-*/chrome-mac-*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'))
+    installed = downloaded_browser()
+    if installed is not None:
+        return installed
+    cache = Path.home() / ('Library/Caches/ms-playwright' if sys.platform == 'darwin' else '.cache/ms-playwright')
+    patterns = (('chromium-*/chrome-mac-*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',)
+                if sys.platform == 'darwin' else ('chromium-*/chrome-linux*/chrome',))
+    candidates = [candidate for pattern in patterns for candidate in cache.glob(pattern)
+                  if candidate.is_file() and os.access(candidate, os.X_OK)]
     if not candidates:
         raise ValueError("Pass --browser with an installed Chrome for Testing or Chromium executable")
     return max(candidates, key=lambda candidate: int(candidate.relative_to(cache).parts[0].split('-')[1]))

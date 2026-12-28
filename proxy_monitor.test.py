@@ -1064,6 +1064,28 @@ class RunnerControllerTest(unittest.TestCase):
             cleanup_crashpad_handlers('run-2')
             kill.assert_not_called()
 
+    def test_downloaded_browser_is_found_per_platform(self):
+        from proxy_monitor import downloaded_browser
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            linux = root / 'tmp/chrome-for-testing-157/chrome-linux64/chrome'
+            linux.parent.mkdir(parents=True)
+            linux.write_text('#!/bin/sh\n')
+            linux.chmod(0o755)
+            with patch('proxy_monitor.ROOT', root), patch('proxy_monitor.sys.platform', 'linux'), \
+                    patch('proxy_monitor.platform.machine', return_value='x86_64'):
+                self.assertEqual(downloaded_browser(), linux)
+            with patch('proxy_monitor.ROOT', root), patch('proxy_monitor.sys.platform', 'linux'), \
+                    patch('proxy_monitor.platform.machine', return_value='aarch64'):
+                self.assertIsNone(downloaded_browser())
+            mac = root / 'tmp/chrome-for-testing-157/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'
+            mac.parent.mkdir(parents=True)
+            mac.write_text('#!/bin/sh\n')
+            mac.chmod(0o755)
+            with patch('proxy_monitor.ROOT', root), patch('proxy_monitor.sys.platform', 'darwin'), \
+                    patch('proxy_monitor.platform.machine', return_value='arm64'):
+                self.assertEqual(downloaded_browser(), mac)
+
     def test_linux_display_size_uses_xrandr_then_xdpyinfo(self):
         from proxy_monitor import _linux_display_size
         xrandr = Mock(returncode=0, stdout='Screen 0: minimum 8 x 8, current 2560 x 1440, maximum 8192 x 8192\n')
