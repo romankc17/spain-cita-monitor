@@ -1064,6 +1064,17 @@ class RunnerControllerTest(unittest.TestCase):
             cleanup_crashpad_handlers('run-2')
             kill.assert_not_called()
 
+    def test_linux_display_size_uses_xrandr_then_xdpyinfo(self):
+        from proxy_monitor import _linux_display_size
+        xrandr = Mock(returncode=0, stdout='Screen 0: minimum 8 x 8, current 2560 x 1440, maximum 8192 x 8192\n')
+        with patch('proxy_monitor.subprocess.run', return_value=xrandr):
+            self.assertEqual(_linux_display_size(), (2560, 1440))
+        xdpyinfo = Mock(returncode=0, stdout='  dimensions:    1600x900 pixels (423x238 millimeters)\n')
+        with patch('proxy_monitor.subprocess.run', side_effect=[FileNotFoundError(), xdpyinfo]):
+            self.assertEqual(_linux_display_size(), (1600, 900))
+        with patch('proxy_monitor.subprocess.run', side_effect=OSError):
+            self.assertIsNone(_linux_display_size())
+
     def test_shared_browser_windows_are_tiled_in_a_grid(self):
         flags = [tiled_window_flags(index, 5, (1920, 1050)) for index in range(5)]
         top = tiled_window_flags(0, 5, (1920, 1050))[0].split(',')[1]

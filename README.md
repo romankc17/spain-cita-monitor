@@ -5,7 +5,7 @@ Checks the Spanish ICP site for TIE fingerprint appointments and alerts you when
 ## Requirements
 
 - macOS or Linux with Python 3.10+ and a graphical desktop
-- `unzip` on Linux (for the Chrome download)
+- On Linux: `unzip` and Chromium system libraries (e.g. `libnss3`, `libgbm1`, `libasound2`, `libxkbcommon0`, `libxcomposite1`, `libxdamage1`, `libxrandr2`, `libcups2`); `./run-monitor --check` lists missing ones and the install command
 
 ## Run on the main computer
 

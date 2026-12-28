@@ -171,7 +171,30 @@ def recover_unresponsive_browser(session, controller):
     return True
 
 
+def _linux_display_size():
+    probes = (
+        (['xrandr', '--current'], re.compile(r'current (\d+) x (\d+)')),
+        (['xdpyinfo'], re.compile(r'dimensions:\s+(\d+)x(\d+)')),
+    )
+    for command, pattern in probes:
+        try:
+            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        match = pattern.search(result.stdout or '')
+        if result.returncode == 0 and match:
+            width, height = int(match.group(1)), int(match.group(2))
+            if width >= 400 and height >= 300:
+                return width, height
+    return None
+
+
 def display_size():
+    if getattr(os, 'uname', lambda: None)().sysname == 'Linux':
+        size = _linux_display_size()
+        if size:
+            return size
     try:
         import AppKit
         visible = AppKit.NSScreen.mainScreen().visibleFrame()

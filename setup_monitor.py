@@ -4,6 +4,7 @@ import argparse
 import http.client
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -79,6 +80,40 @@ def install_browser():
     return binary
 
 
+LINUX_CHROME_PACKAGES = ('libnss3', 'libatk1.0-0', 'libatk-bridge2.0-0', 'libgbm1', 'libasound2',
+                         'libxkbcommon0', 'libxcomposite1', 'libxdamage1', 'libxrandr2', 'libcups2',
+                         'libpango-1.0-0', 'libcairo2', 'libatspi2.0-0', 'libxfixes3')
+
+
+def missing_shared_libraries(binary):
+    try:
+        result = subprocess.run(['ldd', str(binary)], stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if result.returncode != 0:
+        return []
+    return sorted({line.split()[0] for line in result.stdout.splitlines() if 'not found' in line})
+
+
+def report_linux_libraries(binary):
+    if sys.platform != 'linux':
+        return
+    missing = missing_shared_libraries(binary)
+    if not missing:
+        return
+    print('Chrome is missing system libraries: ' + ', '.join(missing), flush=True)
+    if shutil.which('apt-get'):
+        print('Install them with: sudo apt-get install -y ' + ' '.join(LINUX_CHROME_PACKAGES), flush=True)
+    elif shutil.which('dnf'):
+        print('Install them with: sudo dnf install -y nss atk at-spi2-atk mesa-libgbm alsa-lib libxkbcommon '
+              'libXcomposite libXdamage libXrandr cups-libs pango cairo', flush=True)
+    elif shutil.which('pacman'):
+        print('Install them with: sudo pacman -S --needed nss atk at-spi2-atk mesa alsa-lib libxkbcommon '
+              'libxcomposite libxdamage libxrandr libcups pango cairo', flush=True)
+    raise SystemExit('Install the missing Chrome libraries and run again.')
+
+
 def open_existing_dashboard():
     connection = http.client.HTTPConnection('127.0.0.1', 8766, timeout=2)
     try:
@@ -123,8 +158,11 @@ def main():
         binary = browser_binary(browser or install_browser())
     except ValueError as error:
         parser.error(str(error))
+    report_linux_libraries(binary)
     subprocess.run([binary, '--version'], check=True)
     if args.check:
+        if sys.platform == 'linux' and not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
+            print('No graphical session detected (DISPLAY/WAYLAND_DISPLAY); start from a Linux desktop to launch Chrome.', flush=True)
         from notification_bridge import applicant_for_form
 
         print(f'Loaded {len(database.monitor_proxies())} proxies from the local database for {label}.', flush=True)
