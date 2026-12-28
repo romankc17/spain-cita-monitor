@@ -272,6 +272,19 @@ class SQLiteDatabase:
                 connection.execute('ROLLBACK')
                 raise
 
+    def clear_stale_lease(self):
+        """Release a finite scheduler claim left behind by a stopped monitor process."""
+        with self.connect() as connection:
+            connection.execute('BEGIN IMMEDIATE')
+            try:
+                connection.execute(
+                    'update pool set lease_until = 0, claim_id = null '
+                    'where id = 1 and lease_until <> ?', (INFINITY,))
+                connection.execute('COMMIT')
+            except BaseException:
+                connection.execute('ROLLBACK')
+                raise
+
     @staticmethod
     def _slot_pause(connection):
         row = connection.execute(

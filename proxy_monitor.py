@@ -190,6 +190,19 @@ def _linux_display_size():
     return None
 
 
+def clear_stale_scheduler_lease(shared_database):
+    """A restarted monitor must not wait for the previous process's check lease."""
+    if shared_database is None:
+        return
+    clear = getattr(shared_database, 'clear_stale_lease', None)
+    if clear is None:
+        return
+    try:
+        clear()
+    except OSError:
+        logging.warning('Could not clear the previous scheduler lease')
+
+
 def display_size():
     if getattr(os, 'uname', lambda: None)().sysname == 'Linux':
         size = _linux_display_size()
@@ -1986,6 +1999,7 @@ def run_monitor(*, province, interval, runtime_dir, binary, shared_database, ent
     except BlockingIOError:
         process_lock.close()
         raise SystemExit('A monitor is already using this runtime directory')
+    clear_stale_scheduler_lease(shared_database)
     province_file = runtime_dir / 'province.txt'
     if province_file.exists() and province_file.read_text().strip() != province:
         process_lock.close()
@@ -2112,6 +2126,7 @@ def run_monitor(*, province, interval, runtime_dir, binary, shared_database, ent
     finally:
         for session in (browsers if browsers else sessions):
             session.close()
+        clear_stale_scheduler_lease(shared_database)
         write_health(controller, sessions, province, interval, running=False, browser=browsers or None)
         if sleep_guard:
             sleep_guard.terminate(); sleep_guard.wait()

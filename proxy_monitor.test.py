@@ -1075,7 +1075,17 @@ class RunnerControllerTest(unittest.TestCase):
         with patch('proxy_monitor.subprocess.run', side_effect=OSError):
             self.assertIsNone(_linux_display_size())
 
-    def test_shared_browser_windows_are_tiled_in_a_grid(self):
+    def test_stale_scheduler_lease_is_cleared_on_monitor_lifecycle(self):
+        from proxy_monitor import clear_stale_scheduler_lease
+        database = Mock()
+        clear_stale_scheduler_lease(database)
+        database.clear_stale_lease.assert_called_once_with()
+        clear_stale_scheduler_lease(None)
+        database = Mock()
+        database.clear_stale_lease.side_effect = OSError('unavailable')
+        clear_stale_scheduler_lease(database)
+
+
         flags = [tiled_window_flags(index, 5, (1920, 1050)) for index in range(5)]
         top = tiled_window_flags(0, 5, (1920, 1050))[0].split(',')[1]
         self.assertEqual(flags[0], [f'--window-position=0,{top}', '--window-size=640,510'])

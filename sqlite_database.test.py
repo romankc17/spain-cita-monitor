@@ -60,6 +60,24 @@ class SQLiteDatabaseTest(unittest.TestCase):
         self.assertIsNone(self.db.slot_pause())
         self.assertTrue(self.db.release_slot_pause('pause-1') is False)
 
+    def test_clear_stale_lease_releases_abandoned_claim_but_keeps_slot_pause(self):
+        proxy = 'http://user:pass@proxy.example:10008'
+        self.db.add_proxies([('proxy.example:10008', proxy, True)])
+        key = proxy_job_key(proxy)
+        with patch('sqlite_database.time.time', return_value=1000):
+            token, _ = self.db.claim(key, 30, 20, tag='proxy.example:10008')
+            self.assertIsNotNone(token)
+            blocked, retry = self.db.claim(key, 30, 20, tag='proxy.example:10008')
+        self.assertIsNone(blocked)
+        self.assertGreater(retry, 0)
+        self.db.clear_stale_lease()
+        with patch('sqlite_database.time.time', return_value=1031):
+            fresh, _ = self.db.claim(key, 30, 20, tag='proxy.example:10008')
+        self.assertIsNotNone(fresh)
+        self.db.pause_for_slot('pause-1')
+        self.db.clear_stale_lease()
+        self.assertEqual(self.db.slot_pause(), 'pause-1')
+
     def test_client_roster_update_and_rotation_persist(self):
         roster = ClientRoster(Path(self.temp.name) / 'applicants.json', self.db)
         view = roster.view()
