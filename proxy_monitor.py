@@ -291,6 +291,13 @@ def cleanup_crashpad_handlers(tag=None):
         return
 
 
+def chrome_sandbox_flags():
+    """Chrome refuses to start as root on Linux unless its sandbox is disabled."""
+    if sys.platform.startswith('linux') and hasattr(os, 'geteuid') and os.geteuid() == 0:
+        return ['--no-sandbox']
+    return []
+
+
 def tiled_window_flags(index, count, screen=None):
     """Tile the shared Chrome windows in a grid so every worker is visible."""
     if count <= 1:
@@ -1553,7 +1560,7 @@ class BrowserSession:
         self.controller.statuses.pop(self.tag, None)
         browser_flags = [str(self.binary), f'--user-data-dir={profile.resolve()}',
             '--no-first-run', '--no-default-browser-check', f'--proxy-server={self.relay.url}',
-            f'--load-extension={extension.resolve()}']
+            f'--load-extension={extension.resolve()}', *chrome_sandbox_flags()]
         if self.controller.shared_browser:
             browser_flags.extend(['--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows',
                                   '--disable-renderer-backgrounding'])

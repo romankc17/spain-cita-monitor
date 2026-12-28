@@ -1064,6 +1064,15 @@ class RunnerControllerTest(unittest.TestCase):
             cleanup_crashpad_handlers('run-2')
             kill.assert_not_called()
 
+    def test_linux_root_disables_the_chrome_sandbox(self):
+        from proxy_monitor import chrome_sandbox_flags
+        with patch('proxy_monitor.sys.platform', 'linux'), patch('proxy_monitor.os.geteuid', return_value=0):
+            self.assertEqual(chrome_sandbox_flags(), ['--no-sandbox'])
+        with patch('proxy_monitor.sys.platform', 'linux'), patch('proxy_monitor.os.geteuid', return_value=1000):
+            self.assertEqual(chrome_sandbox_flags(), [])
+        with patch('proxy_monitor.sys.platform', 'darwin'), patch('proxy_monitor.os.geteuid', create=True, return_value=0):
+            self.assertEqual(chrome_sandbox_flags(), [])
+
     def test_downloaded_browser_is_found_per_platform(self):
         from proxy_monitor import downloaded_browser
         with tempfile.TemporaryDirectory() as directory:
