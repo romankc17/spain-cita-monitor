@@ -1,6 +1,7 @@
 import contextlib
 import io
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
 
@@ -8,6 +9,60 @@ import setup_monitor
 
 
 class DependencySetupTest(unittest.TestCase):
+    def test_install_requirements_records_requirements_digest(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stamp = setup_monitor.Path(temporary) / '.spain-requirements.sha256'
+            with patch.object(setup_monitor, 'requirements_stamp', return_value=stamp), \
+                    patch.object(setup_monitor, 'requirements_digest', return_value='digest'), \
+                    patch.object(setup_monitor.subprocess, 'run') as run:
+                setup_monitor.install_requirements()
+            run.assert_called_once_with(
+                [setup_monitor.sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check',
+                 '--quiet', '-r', str(setup_monitor.REQUIREMENTS)], check=True)
+            self.assertEqual(stamp.read_text(), 'digest')
+
+    def test_reinstalls_requirements_after_requirements_file_changes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stamp = setup_monitor.Path(temporary) / '.spain-requirements.sha256'
+            stamp.write_text('old-digest')
+            with patch.object(setup_monitor, 'FROZEN', False), \
+                    patch.object(setup_monitor, 'requirements_stamp', return_value=stamp), \
+                    patch.object(setup_monitor, 'requirements_digest', return_value='new-digest'), \
+                    patch.object(setup_monitor, 'install_requirements') as install:
+                setup_monitor.ensure_dependencies()
+            install.assert_called_once_with()
+
+    def test_skips_reinstall_when_requirements_digest_matches(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stamp = setup_monitor.Path(temporary) / '.spain-requirements.sha256'
+            stamp.write_text('same-digest')
+            with patch.object(setup_monitor, 'FROZEN', False), \
+                    patch.object(setup_monitor, 'requirements_stamp', return_value=stamp), \
+                    patch.object(setup_monitor, 'requirements_digest', return_value='same-digest'), \
+                    patch.object(setup_monitor, 'install_requirements') as install:
+                setup_monitor.ensure_dependencies()
+            install.assert_not_called()
+
+    def test_ignores_environment_without_an_install_stamp(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stamp = setup_monitor.Path(temporary) / 'missing'
+            with patch.object(setup_monitor, 'FROZEN', False), \
+                    patch.object(setup_monitor, 'requirements_stamp', return_value=stamp), \
+                    patch.object(setup_monitor, 'install_requirements') as install:
+                setup_monitor.ensure_dependencies()
+            install.assert_not_called()
+
+    def test_reports_reinstall_failure(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stamp = setup_monitor.Path(temporary) / '.spain-requirements.sha256'
+            stamp.write_text('old-digest')
+            with patch.object(setup_monitor, 'FROZEN', False), \
+                    patch.object(setup_monitor, 'requirements_stamp', return_value=stamp), \
+                    patch.object(setup_monitor, 'requirements_digest', return_value='new-digest'), \
+                    patch.object(setup_monitor, 'install_requirements', side_effect=OSError('offline')):
+                with self.assertRaisesRegex(RuntimeError, 'Required Python packages'):
+                    setup_monitor.ensure_dependencies()
+
     def test_recreates_venv_when_pip_is_broken(self):
         with patch.object(setup_monitor, 'FROZEN', False), \
                 patch.object(setup_monitor, 'VENV', setup_monitor.Path('/test-venv')), \

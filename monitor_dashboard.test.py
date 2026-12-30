@@ -1056,6 +1056,29 @@ class DashboardTest(unittest.TestCase):
             self.control.act('start')
             spawn.assert_not_called()
 
+    def test_start_refreshes_changed_python_dependencies_before_spawning(self):
+        self.control.binary = self.root / 'Chrome'
+        self.control.binary.touch()
+        self.control.runtime_arguments[-1] = str(self.control.binary)
+        with patch.object(self.control, 'owned_pid', return_value=None), \
+                patch('monitor_dashboard.ensure_dependencies') as ensure, \
+                patch('monitor_dashboard.subprocess.Popen') as spawn:
+            self.control.act('start')
+        ensure.assert_called_once_with()
+        spawn.assert_called_once()
+
+    def test_dependency_install_failure_prevents_worker_launch(self):
+        self.control.binary = self.root / 'Chrome'
+        self.control.binary.touch()
+        self.control.runtime_arguments[-1] = str(self.control.binary)
+        with patch.object(self.control, 'owned_pid', return_value=None), \
+                patch('monitor_dashboard.ensure_dependencies',
+                      side_effect=RuntimeError('Required Python packages are missing or out of date.')), \
+                patch('monitor_dashboard.subprocess.Popen') as spawn:
+            with self.assertRaisesRegex(MonitorUnavailable, 'Required Python packages'):
+                self.control.act('start')
+        spawn.assert_not_called()
+
     def test_missing_browser_prevents_worker_launch(self):
         self.control.binary = self.root / 'missing-chrome'
         with patch.object(self.control, 'owned_pid', return_value=None), patch('monitor_dashboard.subprocess.Popen') as spawn:

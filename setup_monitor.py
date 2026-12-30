@@ -1,6 +1,7 @@
 """Open the Spain Monitor dashboard on macOS or Linux."""
 
 import argparse
+import hashlib
 import http.client
 import os
 import platform
@@ -15,6 +16,37 @@ from pathlib import Path
 from monitor_paths import FROZEN, ROOT
 
 VENV = ROOT / '.venv'
+REQUIREMENTS = ROOT / 'requirements.txt'
+
+
+def requirements_stamp():
+    return Path(sys.prefix) / '.spain-requirements.sha256'
+
+
+def requirements_digest():
+    return hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest()
+
+
+def install_requirements():
+    subprocess.run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check',
+                    '--quiet', '-r', str(REQUIREMENTS)], check=True)
+    requirements_stamp().write_text(requirements_digest())
+
+
+def ensure_dependencies():
+    if FROZEN:
+        return
+    try:
+        recorded = requirements_stamp().read_text().strip()
+    except OSError:
+        return
+    if recorded == requirements_digest():
+        return
+    try:
+        install_requirements()
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise RuntimeError('Required Python packages are missing or out of date. '
+                           'Check your internet connection and restart the dashboard.') from error
 
 
 def install_dependencies():
@@ -31,8 +63,7 @@ def install_dependencies():
     except (OSError, subprocess.CalledProcessError):
         subprocess.run([sys._base_executable, '-m', 'venv', '--clear', str(VENV)], check=True)
         os.execv(python, [str(python), str(__file__), *sys.argv[1:]])
-    subprocess.run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check',
-                    '--quiet', '-r', str(ROOT / 'requirements.txt')], check=True)
+    install_requirements()
 
 
 def connect():

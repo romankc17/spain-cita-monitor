@@ -28,6 +28,20 @@ The launcher creates `.venv`, installs `requirements.txt`, downloads Chrome for 
 
 4. In the dashboard, choose the check location, click **Apply location**, then **Start monitor**.
 
+### Install dependencies manually (including Playwright)
+
+`./run-monitor` installs `requirements.txt` automatically, and **Start monitor** re-installs them if `requirements.txt` changes. To install them by hand (for example, when the dashboard was already running before `playwright` was added to `requirements.txt`):
+
+```bash
+./run-monitor --check   # creates .venv and installs requirements.txt without opening the dashboard
+# or directly:
+.venv/bin/pip install -r requirements.txt
+# or install Playwright on its own:
+.venv/bin/pip install 'playwright>=1.55,<2'
+```
+
+Playwright uses the Chrome for Testing binary downloaded to `tmp/chrome-for-testing-157`, so `playwright install chromium` is not required. Restart the dashboard if you installed packages while it was running.
+
 **Start monitor** uses the shared Chrome pool. Each worker opens the selected province directly, fills the official forms as soon as the controls are ready, and waits at **Solicitar Cita** until the scheduler grants a check. If ICP already shows that no appointments are available after identity validation, the worker records that result and stops the flow.
 
 The pool keeps one Chrome process open. Each check gets a fresh Playwright context with its own proxy, cookies and storage. The next worker takes the least recently used eligible proxy, skipping disabled, busy, cooling down and quarantined entries. The **Settings** gap applies across the pool. ICP responses with HTTP 403 pause new checks for five minutes, or 30 minutes after a repeat rejection. HTTP 429 pauses the pool for 30 minutes. Cooldowns survive restarts.
@@ -37,8 +51,9 @@ The pool keeps one Chrome process open. Each check gets a fresh Playwright conte
 Useful commands:
 
 ```bash
-./run-monitor --check          # verify setup, Chrome libraries and configuration
+./run-monitor --check          # install requirements.txt and verify setup, Chrome libraries and configuration
 ./run-monitor --browser /path/to/chrome   # use an existing Chrome/Chromium instead
+.venv/bin/pip install -r requirements.txt # install Python dependencies including Playwright
 python3 -u proxy_monitor.py --shared-browser  # same form flow and rotation as Start monitor
 python3 -u proxy_monitor.py --interval 30   # standalone CLI runner
 python3 proxy_monitor.py --status --runtime-dir tmp/proxy-monitor-madrid

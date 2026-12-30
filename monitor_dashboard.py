@@ -34,6 +34,7 @@ from monitor_settings import (initialize_location, lock_proxy_settings, monitor_
 from sqlite_database import open_database
 from monitor_alerts import alert_status, check_alerts, public_evidence, read_json
 from proxy_monitor import Controller, downloaded_browser
+from setup_monitor import ensure_dependencies
 
 from monitor_paths import FROZEN, ROOT
 
@@ -1204,6 +1205,10 @@ class MonitorControl:
                         raise MonitorUnavailable('Enable this proxy before starting its session.')
                     arguments.extend(['--single-proxy', tag])
                 else:
+                    try:
+                        ensure_dependencies()
+                    except RuntimeError as error:
+                        raise MonitorUnavailable(str(error)) from error
                     arguments.append('--shared-browser')
                 arguments.extend(['--interval', str(self.interval), *self.runtime_arguments])
                 self.runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
