@@ -216,6 +216,26 @@ class FirestoreDatabaseTest(unittest.TestCase):
         self.assertTrue(self.db.release_slot_pause('pause-1'))
         self.db.finish(token, 0)
 
+    def test_claim_validates_the_endpoint_against_firestore_not_the_local_table(self):
+        self.db.seed_from_local()
+        self.db.add_proxies([('floppy#new', 'http://user-session-a:pw@geo.example:10080', True)])
+        key = proxy_job_key('http://user-session-a:pw@geo.example:10080')
+        with patch('sqlite_database.time.time', return_value=1000):
+            denied, retry = self.db.claim(proxy_job_key('http://other:pw@geo.example:10081'), 30, 20,
+                                          tag='floppy#new')
+            self.assertIsNone(denied)
+            self.assertEqual(retry, 30000)
+            denied, _ = self.db.claim(key, 30, 20, tag='missing#tag')
+            self.assertIsNone(denied)
+            self.db.change_proxies(['floppy#new'], enabled=False)
+            denied, _ = self.db.claim(key, 30, 20, tag='floppy#new')
+            self.assertIsNone(denied)
+            self.db.change_proxies(['floppy#new'], enabled=True)
+            token, retry = self.db.claim(key, 30, 20, tag='floppy#new')
+        self.assertIsNotNone(token)
+        self.assertEqual(retry, 0)
+        self.db.finish(token, 0)
+
 
 if __name__ == '__main__':
     unittest.main()

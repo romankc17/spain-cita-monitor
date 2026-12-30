@@ -3,18 +3,25 @@
     try {
       const parsed = new URL(url);
       return parsed.origin === "https://icp.administracionelectronica.gob.es" &&
-        /^\/icpplustie[bm]\/acCitar$/.test(parsed.pathname.split(";")[0]);
+        /^\/icpplustie[bm]\/acCitarB?$/.test(parsed.pathname.split(";")[0]);
     } catch { return false; }
   }
 
-  const NO_SLOTS = /NO HAY CITAS DISPONIBLES|NO EXISTEN CITAS DISPONIBLES|NO HAY HUECOS DISPONIBLES|NO APPOINTMENTS (?:ARE )?AVAILABLE/;
+  const NO_SLOTS = /\bNO (?:HAY|EXISTEN|QUEDAN) (?:CITAS|HUECOS) DISPONIBLES\b|\bNO APPOINTMENTS (?:ARE )?AVAILABLE\b/;
   function hasNoSlotsResult(text) {
-    return NO_SLOTS.test(String(text || ""));
+    return NO_SLOTS.test(String(text || "").replace(/\s+/g, " "));
+  }
+
+  function forbiddenPage(title, body) {
+    return /^(?:403\s+)?FORBIDDEN$/i.test(title.trim()) ||
+      /^(?:403\s+)?FORBIDDEN(?:\s|$)/i.test(body.trim()) &&
+        /YOU DON'T HAVE PERMISSION TO ACCESS THIS RESOURCE/i.test(body);
   }
 
   function classify(snapshot) {
-    const text = snapshot.text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
-    if (/REQUEST REJECTED|REQUESTED URL WAS REJECTED|INTRUSION PREVENTION|ACCESS DENIED|ACCESO DENEGADO/.test(text) ||
+    const text = snapshot.text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").toUpperCase();
+    if (forbiddenPage(snapshot.title || "", text) ||
+        /REQUEST REJECTED|REQUESTED URL WAS REJECTED|INTRUSION PREVENTION|ACCESS DENIED|ACCESO DENEGADO/.test(text) ||
         (text.includes("PLEASE ENABLE JAVASCRIPT") && text.includes("YOUR SUPPORT ID IS"))) return "blocked";
     if (!availabilityPath(snapshot.url) && snapshot.missingControls !== true) return "attention";
     if (snapshot.identityForm || snapshot.procedureForm) return "attention";
@@ -35,9 +42,10 @@
       const match = path.match(/^\/icpplustie([bm])\/(\w+)$/);
       if (!match || (province && match[1] !== (province === "Madrid" ? "m" : "b"))) return null;
       if (match[2] === "citar") return parsed.searchParams.get("p") === (match[1] === "m" ? "28" : "8") ? "procedure" : null;
-      return {acInfo: "information", acEntrada: "identity", acValidarEntrada: "menu", acCitar: "result"}[match[2]] || null;
+      return {acInfo: "information", acEntrada: "identity", acValidarEntrada: "menu",
+        acCitar: "result", acCitarB: "result"}[match[2]] || null;
     } catch { return null; }
   }
-  scope.IcpMonitor = {availabilityPath, classify, flowPhase, hasNoSlotsResult};
+  scope.IcpMonitor = {availabilityPath, classify, flowPhase, hasNoSlotsResult, forbiddenPage};
   if (typeof module !== "undefined") module.exports = scope.IcpMonitor;
 })(globalThis);

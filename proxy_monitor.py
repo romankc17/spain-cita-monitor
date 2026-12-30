@@ -31,9 +31,10 @@ from notification_bridge import AlertHandler, make_server
 from proxy_relay import AuthenticatedProxyRelay
 from proxy_ownership import ProxyInUse, ProxyOwnership
 from sqlite_database import open_database, proxy_job_key
-from proxy_health import RELIABILITY_FIELDS, SUCCESS_WINDOW_MS, quarantine_deadline, recently_successful, track_reliability
+from proxy_health import (DIRECT_CHECK_BLOCKED, DIRECT_CHECK_BLOCKED_PREFIX, FORBIDDEN_PREFIX, RATE_LIMIT_PREFIX,
+                             RELIABILITY_FIELDS, SUCCESS_WINDOW_MS, quarantine_deadline, recently_successful, track_reliability)
 from monitor_settings import (MIN_CHECK_INTERVAL_SECONDS, SESSION_PROXY_HOSTS, apply_countdown_reset, browser_request_path, countdown_not_before, disabled_marker,
-                              lock_proxy_settings, quarantine_reset_path, read_countdown_reset, read_location, read_quarantine_reset, read_schedule_settings,
+                              lock_proxy_settings, quarantine_reset_path, read_countdown_reset, read_location, read_pool_reset, read_quarantine_reset, read_schedule_settings,
                               set_proxies_disabled, try_manual_check)
 
 from monitor_paths import ROOT
@@ -52,8 +53,8 @@ BROWSER_START_GAP_SECONDS = 5
 POST_SUCCESS_PREPARATION_DELAY_MS = 15000
 SHARED_POST_SUCCESS_SECONDS = 20
 SHARED_PREPARATION_DELAY_SECONDS = 2
-# Shared-browser checks each use a fresh Chrome profile and the next proxy IP.
-# Each rejected endpoint cools down on its own; other proxies keep checking.
+# Shared checks use a fresh browser context for each proxy.
+# Transport failures cool down individually. A 429 pauses the whole pool.
 SHARED_FAILURE_RETRY_SECONDS = 30
 DEFAULT_SHARED_BROWSER_WORKERS = 5
 # Chromium identifies these exact HTTPS hosts as Safe Browsing endpoints.
@@ -71,7 +72,6 @@ PREPARATION_LOOKAHEAD_MS = 120000
 MAX_POOL_TARGET_SECONDS = 50
 SITE_PAUSE_MS = 300000
 REPEATED_SITE_PAUSE_MS = 30 * 60 * 1000
-RATE_LIMIT_PREFIX = 'Monitoring paused: ICP returned 429 Too Many Requests'
 
 
 def productive_proxy(status, now):
@@ -92,8 +92,6 @@ def worker_stalled(status, started_at):
 # Allow the extension's 57-second API operation, cleanup, and status report.
 DIRECT_API_TIMEOUT_SECONDS = 75
 BLOCKED_RESPONSE_GRACE_SECONDS = 5
-DIRECT_CHECK_BLOCKED_PREFIX = 'Monitoring paused: ICP rejected the direct availability request.'
-DIRECT_CHECK_BLOCKED = DIRECT_CHECK_BLOCKED_PREFIX + ' Recovery is scheduled.'
 DIRECT_CHECK_BLOCKED_SUPPORTED = re.compile(
     rf'Monitoring paused: ICP rejected the direct availability request\.(?: Support ID: {SUPPORT_ID_PATTERN}\.)? Recovery is scheduled\.')
 LOGGED_EVENTS = {}
@@ -329,7 +327,7 @@ def write_health(controller, sessions, province, interval, running=True, *, brow
     now = time.time()
     rows = {}
     browser_list = [] if browser is None else (list(browser) if isinstance(browser, (list, tuple)) else [browser])
-    browser_processes = {item.tag: item.process for item in browser_list if item.process is not None}
+    live_browsers = {item.tag for item in browser_list if item.browser_alive()}
     with controller.lock:
         shared_gap = controller.shared_gap()
         target_gap = (shared_gap if controller.shared_browser
@@ -337,8 +335,8 @@ def write_health(controller, sessions, province, interval, running=True, *, brow
         for session in sessions:
             saved = controller.saved_statuses.get(session.tag, {})
             live = controller.statuses.get(session.tag, {})
-            process = session.process if not browser_list else browser_processes.get(session.tag)
-            alive = process is not None and process.poll() is None
+            alive = (session.tag in live_browsers if browser_list else
+                     session.process is not None and session.process.poll() is None)
             if controller.found_proxy:
                 mode = 'possible_slots' if session.tag == controller.found_proxy else 'stopped'
             elif not running or controller.shared_pause:
@@ -387,6 +385,7 @@ def write_health(controller, sessions, province, interval, running=True, *, brow
                 pool_due = max(pool_due, controller.statuses.get(item.tag, {}).get('nextCheckAt') or 0)
         snapshot = {'generatedAt': now, 'pid': os.getpid(), 'running': running and not controller.shared_pause,
                     'sharedPause': bool(controller.shared_pause), 'countdownResetSupported': 2,
+                    'poolResetSupported': True, 'poolResetAt': controller.pool_reset_at,
                     'openProxySupported': True,
                     'schedulerMode': ('shared_browser' if browser_list else
                                       'single_proxy' if controller.single_proxy else 'fair_rotation'),
@@ -402,7 +401,8 @@ def write_health(controller, sessions, province, interval, running=True, *, brow
                     'maxParallelPreparations': controller.flow_limit,
                     'poolPostSuccessDelaySeconds': (shared_gap if browser_list else
                         POST_SUCCESS_PREPARATION_DELAY_MS // 1000 if controller.serial_checks else 0),
-                    'preparationGapSeconds': PREPARATION_GAP_SECONDS,
+                    'preparationGapSeconds': (SHARED_PREPARATION_DELAY_SECONDS if controller.shared_browser
+                                              else PREPARATION_GAP_SECONDS),
                     'completedChecks': sum(row['checks'] for row in rows.values()),
                     'proxiesWithCompletedChecks': sum(row['checks'] > 0 for row in rows.values()),
                     'possibleSlotProxy': controller.found_proxy, 'proxies': rows}
@@ -678,7 +678,6 @@ class Controller:
         self.proxy_order = []
         self._tag_order = None
         self._tag_order_key = None
-        self._tag_order_until = 0
         self.ready_tags = None
         self.retiring_tags = set()
         self.ready_wait_started = None
@@ -687,6 +686,7 @@ class Controller:
         self._schedule_checked = 0
         self.statuses = {}
         self.health_dirty = True
+        self.pool_reset_at = 0
         self.found_proxy = None
         self.shared_database = shared_database
         self.client_roster = ClientRoster(ROOT / 'applicants.json', shared_database)
@@ -704,7 +704,7 @@ class Controller:
             for status in self.saved_statuses.values():
                 if not isinstance(status, dict) or type(status.get('checks')) is not int or status['checks'] < 0:
                     raise ValueError
-                for key in ('pendingAt', 'preparingAt', 'lastPreparationAt', 'warmUntil', 'lastCheck', 'retryAt', 'lastStart', 'lastAttemptAt', 'resetAppliedAt', 'quarantineResetAt', 'browserOpenedAt', 'siteRejectedAt', 'sitePauseUntil'):
+                for key in ('pendingAt', 'preparingAt', 'lastPreparationAt', 'warmUntil', 'lastCheck', 'retryAt', 'lastStart', 'lastAttemptAt', 'resetAppliedAt', 'poolResetAt', 'quarantineResetAt', 'browserOpenedAt', 'siteRejectedAt', 'sitePauseUntil', 'rateLimitedAt'):
                     value = status.get(key)
                     if value is not None and (type(value) not in {int, float} or value < 0 or value > 10**16 or not math.isfinite(value)):
                         raise ValueError
@@ -788,22 +788,32 @@ class Controller:
                           'checks': max(previous.get('checks', 0), status.get('checks', 0))}
             status = track_reliability(previous, status, now_ms)
             launch = {key: previous[key] for key in ('lastStart', 'lastAttemptAt', 'lastPreparationAt', 'grantIndex', 'assignedProvince',
-                                                     'quarantineResetAt', 'siteRejectedAt', 'sitePauseUntil', 'bookingEvidence') if key in previous}
+                                                     'poolResetAt', 'quarantineResetAt', 'siteRejectedAt', 'sitePauseUntil', 'rateLimitedAt', 'bookingEvidence')
+                      if key in previous and not (key == 'sitePauseUntil' and self._ignore_site_pause(previous))}
             if ((previous.get('pendingAt') or previous.get('preparingAt')) and
                     not (status.get('pendingAt') or status.get('preparingAt')) and status.get('kind') == 'attention' and
                     icp_rejection_message(status.get('message', ''))):
                 status['siteRejectedAt'] = now_ms
                 previous_pause = self.site_pause_until()
                 limited = status.get('message', '').startswith(RATE_LIMIT_PREFIX)
-                if not self.shared_browser and (previous_pause <= now_ms or limited):
-                    # Shared mode relies on each proxy's own retry and fresh
-                    # browser, so a rejected endpoint never stalls the pool.
+                forbidden = status.get('message', '').startswith(FORBIDDEN_PREFIX)
+                if limited:
+                    # A 429 throttles that exit IP only; reliability tracking
+                    # quarantines it while the rest of the pool keeps working.
+                    status['rateLimitedAt'] = now_ms
+                    status['sitePauseUntil'] = 0
+                elif forbidden and self.shared_browser:
+                    # A 403 blocks that exit IP only; the rest of the pool keeps working.
+                    status['sitePauseUntil'] = 0
+                elif not self.shared_browser and previous_pause <= now_ms:
                     repeated = previous_pause > 0 and now_ms - previous_pause < REPEATED_SITE_PAUSE_MS
-                    duration = REPEATED_SITE_PAUSE_MS if repeated or limited else SITE_PAUSE_MS
+                    duration = REPEATED_SITE_PAUSE_MS if repeated else SITE_PAUSE_MS
                     status['sitePauseUntil'] = max(previous_pause, now_ms + duration)
-                    logging.warning('ICP restricted requests. New checks and preparation paused for %d minutes.',
+                    logging.warning('ICP rejected access. New checks and preparation paused for %d minutes.',
                                     duration // 60000)
             self.statuses[tag] = {**launch, **status, 'updatedAt': now}
+            if self.pool_reset_at:
+                self.statuses[tag]['poolResetAt'] = self.pool_reset_at
             if status.get('kind') == 'possible_slots':
                 self.found_proxy = tag
                 if self.shared_database is not None and not self.pause_id:
@@ -850,22 +860,31 @@ class Controller:
                     if retry > now_ms:
                         logging.info('[%s] Retry eligible in %d seconds', tag, math.ceil((retry - now_ms) / 1000))
 
+    def _ignore_site_pause(self, row):
+        message = row.get('message') or ''
+        return message.startswith(RATE_LIMIT_PREFIX) or (self.shared_browser and message.startswith(FORBIDDEN_PREFIX))
+
     def site_pause_until(self):
-        return max((row.get('sitePauseUntil') or 0 for row in self.saved_statuses.values()), default=0)
+        return max((row.get('sitePauseUntil') or 0 for row in self.saved_statuses.values()
+                    if not self._ignore_site_pause(row)), default=0)
 
     def round_robin_order(self):
-        """Random order for shared Chrome pools; deterministic rotation otherwise."""
+        """Rotate shared workers by last use, including preparations that never reached a turn."""
         if self.shared_browser:
             key = tuple(self.proxy_order)
-            now = time.monotonic()
-            if (self._tag_order is None or self._tag_order_key != key or
-                    now >= self._tag_order_until):
-                order = list(self.proxy_order)
-                random.shuffle(order)
-                self._tag_order = order
+            if self._tag_order_key != key:
+                # Break ties once so unused endpoints have a stable order across workers.
+                self._tag_order = list(key)
+                random.shuffle(self._tag_order)
                 self._tag_order_key = key
-                self._tag_order_until = now + LOCAL_RETRY_MS / 1000
-            return [tag for tag in self._tag_order if not disabled_marker(self.directory, tag).exists()]
+
+            def last_use(tag):
+                row = self.saved_statuses.get(tag, {})
+                return max(row.get('lastStart') or 0, row.get('lastPreparationAt') or 0,
+                           row.get('lastAttemptAt') or 0, row.get('lastCheck') or 0)
+
+            return sorted((tag for tag in self._tag_order if not disabled_marker(self.directory, tag).exists()),
+                          key=last_use)
         order = self.proxy_order[:]
         if not order:
             return []
@@ -878,7 +897,7 @@ class Controller:
         return [tag for tag in order if not disabled_marker(self.directory, tag).exists()]
 
     def scheduling_order(self):
-        """Eligible endpoints in selection order (random for shared Chrome pools)."""
+        """Eligible endpoints in selection order."""
         now = round(time.time() * 1000)
         return [tag for tag in self.round_robin_order()
                 if (self.saved_statuses.get(tag, {}).get('quarantineUntil') or 0) <= now]
@@ -910,10 +929,8 @@ class Controller:
         return (latest.get('lastAttemptAt') or 0) > (latest.get('lastCheck') or 0)
 
     def resource_order(self, interval=MIN_CHECK_INTERVAL_SECONDS):
-        """Eligible endpoints for browser starts and preparations (random when shared)."""
-        now = round(time.time() * 1000)
-        return [tag for tag in self.round_robin_order()
-                if (self.saved_statuses.get(tag, {}).get('quarantineUntil') or 0) <= now]
+        """Eligible endpoints for browser starts and preparations."""
+        return self.scheduling_order()
 
     def target_pool_gap(self, now, interval, minimum=30):
         if not self.adaptive_pacing or not self.prepare_ahead or self.ready_tags is None:
@@ -964,6 +981,7 @@ class Controller:
 
     def next_ready_proxy(self, now, interval, lookahead=0, province=None):
         sleeping = None
+        wait_ms = self.minimum_interval(interval) * 1000
         for tag in self.scheduling_order():
             row = self.saved_statuses.get(tag, {})
             if tag in self.retiring_tags:
@@ -974,7 +992,7 @@ class Controller:
                 continue
             if self.prepare_ahead and not self.prepared_menu(row, now, province or self.next_province()):
                 continue
-            due = max((row.get('lastAttemptAt') or 0) + max(MIN_CHECK_INTERVAL_SECONDS, interval) * 1000,
+            due = max((row.get('lastAttemptAt') or 0) + wait_ms,
                       row.get('retryAt') or 0, row.get('quarantineUntil') or 0)
             if due <= now + lookahead and (not self.prepare_ahead or (row.get('warmUntil') or 0) > max(now, due)):
                 with try_manual_check(self.directory, tag) as available:
@@ -1012,6 +1030,45 @@ class Controller:
                 path.unlink(missing_ok=True)
                 logging.info('[%s] Quarantine and failure streak reset; normal scheduling limits still apply', session.tag)
 
+    def sync_pool_reset(self, sessions):
+        requested = read_pool_reset(self.directory)
+        if requested <= self.pool_reset_at:
+            return
+        with self.lock, lock_proxy_settings(self.directory):
+            if self.found_proxy or self.shared_pause or requested <= self.pool_reset_at:
+                return
+            updated = self.saved_statuses.copy()
+            offsets = {}
+            for tag, row in self.saved_statuses.items():
+                if row.get('poolResetAt', 0) >= requested:
+                    continue
+                offsets[tag] = row['checks']
+                new = {**row, 'checks': 0, 'poolResetAt': requested, 'retryAt': None,
+                       'nextCheckAt': None, 'failures': 0, 'consecutiveCheckFailures': 0,
+                       'lastFailedAttemptAt': 0, 'quarantineUntil': 0, 'quarantineResetAt': requested,
+                       'resetAppliedAt': max(requested, row.get('resetAppliedAt', 0))}
+                if tag not in self.statuses:
+                    new.update(pendingAt=None, preparingAt=None, phase=None, warmUntil=None)
+                updated[tag] = new
+            if offsets:
+                output = self.directory / 'status.json'
+                temporary = output.with_suffix('.json.tmp')
+                temporary.write_text(json.dumps(updated, indent=2) + '\n')
+                temporary.chmod(0o600)
+                temporary.replace(output)
+                self.saved_statuses = updated
+                self.statuses.update({tag: updated[tag] for tag in self.statuses})
+                for session in sessions:
+                    session.failures = 0
+                    session.next_start = 0
+                    if session.process is not None:
+                        session.check_offset += offsets.get(session.tag, 0)
+                    session.last_success_count = 0
+                    session.bandwidth_sample = None
+                logging.info('Pool reset. Proxy cooldowns, quarantines and check counts cleared.')
+            self.pool_reset_at = requested
+            self.health_dirty = True
+
     def sync_countdown_reset(self, sessions):
         reset = read_countdown_reset(self.directory)
         with self.lock:
@@ -1026,6 +1083,11 @@ class Controller:
                 # consumed. Replaying it logs old failures and drops startup delays.
                 if not saved or (saved.get('resetAppliedAt') or 0) >= reset['requestedAt']:
                     continue
+                # A saved flow from an earlier process must not become a live
+                # reservation when the reset publishes a fresh status report.
+                if self.shared_browser and session.tag not in self.statuses:
+                    saved = {**saved, 'preparingAt': None, 'pendingAt': None,
+                             'warmUntil': None, 'phase': None}
                 updated = apply_countdown_reset(saved, reset)
                 if not saved.get('pendingAt') and not saved.get('preparingAt'):
                     session.failures = 0
@@ -1192,7 +1254,6 @@ class Controller:
             with try_manual_check(self.directory, tag) as available:
                 if not available:
                     return {'granted': False, 'retryAt': now + gap * 1000}
-            self._tag_order_until = 0
             self.report(tag, {**previous, 'checks': previous.get('checks', 0),
                              'kind': 'checking', 'preparingAt': now,
                              'pendingAt': None, 'lastPreparationAt': now, 'province': province,
@@ -1268,7 +1329,6 @@ class Controller:
                 now = round(time.time() * 1000)
                 if token is None:
                     return {'granted': False, 'retryAt': now + retry_ms}
-            self._tag_order_until = 0
             grant_index = max((row.get('grantIndex', 0) for row in self.saved_statuses.values()), default=0) + 1
             self.report(tag, {**previous, 'checks': previous.get('checks', 0),
                              'kind': previous.get('kind', 'checking'), 'lastAttemptAt': now,
@@ -1350,7 +1410,11 @@ class BrowserSession:
         self.started_at = 0
         self.failures = controller.saved_statuses.get(self.tag, {}).get('failures', 0)
         self.last_success_count = 0
+        self.check_offset = 0
         self.reset_applied_at = 0
+
+    def browser_alive(self):
+        return self.process is not None and self.process.poll() is None
 
     def reset_session_reliability(self, rotated_at=None):
         with self.controller.lock, lock_proxy_settings(self.controller.directory):
@@ -1442,7 +1506,10 @@ class BrowserSession:
             return {key: value for key, value in self.booking_plan.items() if key not in ('phone', 'email')}
 
     def report_status(self, status):
-        self.controller.report(self.tag, status)
+        with self.controller.lock:
+            if self.check_offset:
+                status = {**status, 'checks': max(0, status['checks'] - self.check_offset)}
+            self.controller.report(self.tag, status)
         sample = self.bandwidth_sample
         if not sample:
             return
@@ -1477,6 +1544,7 @@ class BrowserSession:
                                        replace=replace)
 
     def start_owned_browser(self):
+        self.check_offset = 0
         profile = self.directory / 'profile'
         if lock_owner_alive(profile / 'SingletonLock'):
             raise RuntimeError('This monitor browser profile is already running')
@@ -1546,7 +1614,8 @@ class BrowserSession:
         if self.direct_api:
             manifest['permissions'] = list(dict.fromkeys([*manifest['permissions'], 'debugger', 'cookies']))
         elif self.controller.shared_browser:
-            manifest['permissions'] = list(dict.fromkeys([*manifest['permissions'], 'debugger', 'cookies']))
+            manifest['permissions'].append('cookies')
+            manifest['content_scripts'][0]['run_at'] = 'document_end'
         manifest['host_permissions'] = ['https://icp.administracionelectronica.gob.es/*', f'{address}/*']
         if self.controller.shared_browser:
             manifest['host_permissions'].append('https://*.administracionelectronica.gob.es/*')
@@ -1732,7 +1801,8 @@ class SharedBrowserSession(BrowserSession):
                 else:
                     continue
             retry = max(row.get('retryAt') or 0, (row.get('lastAttemptAt') or 0) + wait_seconds * 1000,
-                        (row.get('lastPreparationAt') or 0) + wait_seconds * 1000)
+                        (row.get('lastPreparationAt') or 0) + wait_seconds * 1000,
+                        (row.get('lastCheck') or 0) + POST_SUCCESS_PREPARATION_DELAY_MS)
             if retry > now:
                 earliest = min(earliest, retry)
                 continue
@@ -2078,8 +2148,12 @@ def run_monitor(*, province, interval, runtime_dir, binary, shared_database, ent
     sessions = [BrowserSession(proxy, binary, runtime_dir, interval, controller, province, tag=tag)
                 for proxy, tag in zip(proxies, tags)]
     controller.proxy_order = [session.tag for session in sessions]
-    browsers = ([SharedBrowserSession(sessions, index=index) for index in range(worker_count)]
-                if shared_browser else [])
+    controller.sync_pool_reset(sessions)
+    if shared_browser:
+        from playwright_monitor import ContextWorker, run_pool
+        browsers = [ContextWorker(sessions, index=index) for index in range(worker_count)]
+    else:
+        browsers = []
     if controller.found_proxy:
         write_health(controller, sessions, province, interval, running=False, browser=browsers or None)
         logging.warning('A saved possible-slot result requires review; no browsers or checks started')
@@ -2102,18 +2176,17 @@ def run_monitor(*, province, interval, runtime_dir, binary, shared_database, ent
     last_browser_session = None
     next_health = 0
     try:
+        if browsers:
+            run_pool(browsers, sessions, binary)
+            return
         while True:
             controller.sync_shared_pause()
+            controller.sync_pool_reset(sessions)
             controller.sync_quarantine_resets(sessions)
             controller.sync_countdown_reset(sessions)
-            if browsers:
-                for browser in browsers:
-                    browser.tick()
-                ordered_sessions = []
-            else:
-                controller.ready_tags = ready_proxy_tags(sessions, controller)
-                positions = {tag: index for index, tag in enumerate(controller.resource_order(interval))}
-                ordered_sessions = sorted(sessions, key=lambda session: positions.get(session.tag, len(sessions)))
+            controller.ready_tags = ready_proxy_tags(sessions, controller)
+            positions = {tag: index for index, tag in enumerate(controller.resource_order(interval))}
+            ordered_sessions = sorted(sessions, key=lambda session: positions.get(session.tag, len(sessions)))
             for session in ordered_sessions:
                 if controller.found_proxy:
                     if session.tag != controller.found_proxy:

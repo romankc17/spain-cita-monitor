@@ -152,8 +152,7 @@ class BrowserFetchInstallationTest(unittest.TestCase):
         source_manifest = Path(__file__).with_name('chrome-monitor') / 'manifest.json'
         source_worker = source_manifest.with_name('worker.js')
         source_before = (source_manifest.read_bytes(), source_worker.read_bytes())
-        submit = ('await chrome.tabs.sendMessage(tab.id, {type: "submit-parked-menu",\n'
-                  '        trustedInput: !!(RUNNER?.sharedBrowser && chrome.debugger)}, {documentId: current.menuDocumentId})')
+        submit = 'await submitParkedMenu(tab, current)'
         with tempfile.TemporaryDirectory() as directory:
             extension = Path(directory)
             (extension / 'manifest.json').write_text(json.dumps({'permissions': ['alarms', 'storage']}))

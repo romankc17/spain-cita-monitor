@@ -28,11 +28,18 @@ The launcher creates `.venv`, installs `requirements.txt`, downloads Chrome for 
 
 4. In the dashboard, choose the check location, click **Apply location**, then **Start monitor**.
 
+**Start monitor** uses the shared Chrome pool. Each worker opens the selected province directly, fills the official forms as soon as the controls are ready, and waits at **Solicitar Cita** until the scheduler grants a check. If ICP already shows that no appointments are available after identity validation, the worker records that result and stops the flow.
+
+The pool keeps one Chrome process open. Each check gets a fresh Playwright context with its own proxy, cookies and storage. The next worker takes the least recently used eligible proxy, skipping disabled, busy, cooling down and quarantined entries. The **Settings** gap applies across the pool. ICP responses with HTTP 403 pause new checks for five minutes, or 30 minutes after a repeat rejection. HTTP 429 pauses the pool for 30 minutes. Cooldowns survive restarts.
+
+**Schedule → Reset pool** zeros the check counts and clears local proxy cooldowns, failure streaks and quarantines. The monitor retains history, active checks, the configured check gap and ICP pauses. **Reset round** clears waiting failure cooldowns and schedules the next round after 30 seconds.
+
 Useful commands:
 
 ```bash
 ./run-monitor --check          # verify setup, Chrome libraries and configuration
 ./run-monitor --browser /path/to/chrome   # use an existing Chrome/Chromium instead
+python3 -u proxy_monitor.py --shared-browser  # same form flow and rotation as Start monitor
 python3 -u proxy_monitor.py --interval 30   # standalone CLI runner
 python3 proxy_monitor.py --status --runtime-dir tmp/proxy-monitor-madrid
 ```

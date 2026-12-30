@@ -58,7 +58,10 @@ def read_countdown_reset(directory):
 
 
 def countdown_not_before(directory):
-    return read_countdown_reset(directory)['notBefore']
+    reset = read_countdown_reset(directory)
+    if reset['notBefore'] and reset['requestedAt'] < read_pool_reset(directory):
+        return 0
+    return reset['notBefore']
 
 
 def apply_countdown_reset(status, reset):
@@ -81,6 +84,28 @@ def reset_countdowns(directory):
         temporary.chmod(0o600)
         temporary.replace(output)
     return deadline
+
+
+def read_pool_reset(directory):
+    path = Path(directory) / 'pool-reset.json'
+    if not path.exists():
+        return 0
+    data = json.loads(path.read_text())
+    stamp = data.get('requestedAt') if isinstance(data, dict) else None
+    if type(stamp) is not int or not 0 < stamp <= 10**16:
+        raise ValueError('Invalid pool reset timestamp')
+    return stamp
+
+
+def request_pool_reset(directory):
+    with lock_proxy_settings(directory):
+        stamp = max(round(time.time() * 1000), read_pool_reset(directory) + 1)
+        path = Path(directory) / 'pool-reset.json'
+        temporary = path.with_suffix('.json.tmp')
+        temporary.write_text(json.dumps({'requestedAt': stamp}) + '\n')
+        temporary.chmod(0o600)
+        temporary.replace(path)
+        return stamp
 
 
 def quarantine_reset_path(directory, tag):

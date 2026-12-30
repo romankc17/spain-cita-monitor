@@ -35,8 +35,7 @@ class ProbeInstallationTest(unittest.TestCase):
             source_worker = source_manifest.with_name('worker.js')
             original_source = (source_manifest.read_bytes(), source_worker.read_bytes())
             (extension / 'manifest.json').write_text(json.dumps({'permissions': ['alarms', 'storage']}))
-            submit = ('await chrome.tabs.sendMessage(tab.id, {type: "submit-parked-menu",\n'
-                      '        trustedInput: !!(RUNNER?.sharedBrowser && chrome.debugger)}, {documentId: current.menuDocumentId})')
+            submit = 'await submitParkedMenu(tab, current)'
             (extension / 'runner-test.js').write_text(f'const prepared = {submit};\nconst legacy = {submit};')
             install_probe(extension, 'runner-test.js')
             generated = (extension / 'runner-test.js').read_text()

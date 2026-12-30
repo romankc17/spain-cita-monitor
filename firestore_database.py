@@ -223,6 +223,15 @@ class FirestoreDatabase:
                     for tag, url, row_enabled in rows]
         self._change_proxies(change)
 
+    def claim(self, job_key, interval, gap, *, tag=None):
+        """Validate the endpoint against Firestore, then claim the local pool slot."""
+        from sqlite_database import proxy_job_key
+        if tag is not None:
+            entry = next((row for row in self.read_proxies() if row[0] == tag), None)
+            if entry is None or not entry[2] or proxy_job_key(entry[1]) != job_key:
+                return None, 30000
+        return self.local.claim(job_key, interval, gap)
+
     def update_proxy(self, tag, url):
         def change(rows):
             if sum(1 for row in rows if row[0] == tag) != 1:

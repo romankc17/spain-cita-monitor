@@ -3,7 +3,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from proxy_health import QUARANTINE_MS, quarantine_deadline, quarantine_duration_ms, recently_successful, track_reliability
+from proxy_health import (QUARANTINE_MS, RATE_LIMIT_QUARANTINE_MS, quarantine_deadline, quarantine_duration_ms,
+                          recently_successful, track_reliability)
 from proxy_monitor import BrowserSession, Controller, next_extension_version, ready_proxy_tags, restart_not_before
 from monitor_settings import reset_countdowns
 
@@ -47,13 +48,50 @@ class ReliabilityTest(unittest.TestCase):
                                {'kind': 'attention', 'message': 'Monitoring paused: the ICP tab was closed.'}, 160000)
         self.assertEqual(row['consecutiveCheckFailures'], 0)
 
+    def test_icp_site_rejections_do_not_count_as_proxy_failures(self):
+        messages = [
+            'Monitoring paused: ICP rejected access on the menu page. Support ID: 14541277790682062110. Check the tab.',
+            'Monitoring paused: ICP returned an access-denied page on the identity page.',
+            'Monitoring paused: ICP rejected the direct availability request. '
+            'Support ID: 6677429521898476351. Recovery is scheduled.',
+            'Monitoring paused: ICP rejected the direct availability request. Recovery is scheduled.',
+        ]
+        for message in messages:
+            with self.subTest(message=message):
+                previous = {'lastAttemptAt': 100000, 'pendingAt': 100000,
+                            'consecutiveCheckFailures': 2, 'lastFailedAttemptAt': 50000, 'quarantineUntil': 0}
+                row = track_reliability(previous, {'kind': 'attention', 'pendingAt': None, 'message': message}, 160000)
+                self.assertEqual((row['consecutiveCheckFailures'], row['lastFailedAttemptAt'], row['quarantineUntil']),
+                                 (2, 50000, 0))
+                # A later genuine endpoint failure still adds a strike and starts quarantine.
+                next_attempt = 200000
+                failed = track_reliability({**row, 'lastAttemptAt': next_attempt, 'pendingAt': next_attempt},
+                    {'kind': 'attention', 'pendingAt': None,
+                     'message': 'Monitoring paused: ICP page did not load within 60 seconds.'}, 260000)
+                self.assertEqual((failed['consecutiveCheckFailures'], failed['lastFailedAttemptAt']), (3, next_attempt))
+                self.assertEqual(failed['quarantineUntil'], 260000 + QUARANTINE_MS)
+
+    def test_rate_limit_and_forbidden_quarantine_the_proxy(self):
+        for message in ('Monitoring paused: ICP returned 429 Too Many Requests on the procedure page. Check the tab.',
+                        'Monitoring paused: ICP rejected access (HTTP 403 Forbidden) on the procedure page. Check the tab.'):
+            for failures in (0, 2, 5):
+                expected = max(RATE_LIMIT_QUARANTINE_MS, quarantine_duration_ms(failures + 1))
+                with self.subTest(message=message, failures=failures):
+                    previous = {'lastAttemptAt': 100000, 'pendingAt': 100000,
+                                'consecutiveCheckFailures': failures, 'lastFailedAttemptAt': 50000, 'quarantineUntil': 0}
+                    row = track_reliability(previous, {'kind': 'attention', 'pendingAt': None, 'message': message}, 160000)
+                    self.assertEqual(row['consecutiveCheckFailures'], failures + 1)
+                    self.assertEqual(row['lastFailedAttemptAt'], 100000)
+                    self.assertEqual(row['quarantineUntil'], 160000 + expected)
+                    self.assertEqual(row['retryAt'], 160000 + expected)
+
     def test_three_failed_preparations_quarantine_once_each_without_completed_checks(self):
         previous = {'checks': 0}
         for number in range(1, 4):
             attempt = number * 300000
             previous.update(lastPreparationAt=attempt, preparingAt=attempt, pendingAt=None, kind='checking')
             result = track_reliability(previous, {'checks': 0, 'kind': 'attention', 'preparingAt': None,
-                'message': 'Monitoring paused: ICP rejected access on the procedure page.'}, attempt + 60000)
+                'message': 'Monitoring paused: ICP page did not load within 60 seconds on the procedure page; this proxy attempt ended.'}, attempt + 60000)
             previous = {**previous, **result}
             repeated = track_reliability(previous, result, attempt + 61000)
             self.assertEqual(repeated['consecutiveCheckFailures'], number)
@@ -77,18 +115,18 @@ class ReliabilityTest(unittest.TestCase):
         previous = {'lastPreparationAt': 500000, 'preparingAt': 500000, 'pendingAt': None,
                     'lastAttemptAt': 100000, 'lastFailedAttemptAt': 100000, 'consecutiveCheckFailures': 1}
         row = track_reliability(previous, {'kind': 'attention', 'preparingAt': None,
-            'message': 'Monitoring paused: ICP rejected access on the identity page.'}, 550000)
+            'message': 'Monitoring paused: ICP page did not load within 60 seconds on the identity page; this proxy attempt ended.'}, 550000)
         self.assertEqual((row['consecutiveCheckFailures'], row['lastFailedAttemptAt']), (2, 500000))
 
     def test_slot_failure_uses_the_final_click_grant_after_successful_preparation(self):
         previous = {'lastPreparationAt': 500000, 'preparingAt': None, 'pendingAt': 600000,
                     'lastAttemptAt': 600000, 'lastFailedAttemptAt': 300000, 'consecutiveCheckFailures': 1}
         row = track_reliability(previous, {'kind': 'attention', 'pendingAt': None,
-            'message': 'Monitoring paused: ICP rejected access on the result page.'}, 650000)
+            'message': 'Monitoring paused: ICP page did not load within 60 seconds on the result page; this proxy attempt ended.'}, 650000)
         self.assertEqual((row['consecutiveCheckFailures'], row['lastFailedAttemptAt']), (2, 600000))
 
     def test_in_progress_or_ungranted_preparation_does_not_add_a_strike(self):
-        error = {'kind': 'attention', 'message': 'Monitoring paused: ICP rejected access on the province page.'}
+        error = {'kind': 'attention', 'message': 'Monitoring paused: ICP page did not load within 60 seconds.'}
         for previous, result in [
             ({'lastPreparationAt': 100000, 'preparingAt': 100000}, {**error, 'preparingAt': 100000}),
             ({'preparingAt': 100000}, error),
@@ -110,7 +148,7 @@ class ReliabilityTest(unittest.TestCase):
             attempt = number * 40000000
             previous.update(lastAttemptAt=attempt, pendingAt=attempt, lastStart=attempt, kind='checking')
             result = track_reliability(previous, {'checks': 0, 'kind': 'attention', 'pendingAt': None,
-                'message': 'Monitoring paused: ICP rejected access on the result page.'}, attempt + 1000)
+                'message': 'Monitoring paused: ICP page did not load within 60 seconds.'}, attempt + 1000)
             duration_minutes = [0, 0, 30, 60, 120, 240, 360, 360, 360][number - 1]
             expected = attempt + 1000 + duration_minutes * 60000 if duration_minutes else 0
             self.assertEqual(result['quarantineUntil'], expected)
@@ -120,7 +158,7 @@ class ReliabilityTest(unittest.TestCase):
         saved = {'checks': 0, 'kind': 'attention', 'lastAttemptAt': 100000,
                  'lastFailedAttemptAt': 100000, 'consecutiveCheckFailures': 6,
                  'quarantineUntil': 100000 + 240 * 60000,
-                 'message': 'Monitoring paused: ICP rejected access on the result page.'}
+                 'message': 'Monitoring paused: ICP page did not load within 60 seconds.'}
         for now in (200000, 300000, 400000):
             result = track_reliability(saved, saved, now)
             self.assertEqual(result['quarantineUntil'], saved['quarantineUntil'])
@@ -204,7 +242,7 @@ class SchedulingTest(unittest.TestCase):
                 self.controller.report(tag, {'checks': 1, 'kind': 'checking',
                                             'lastAttemptAt': now * 1000, 'pendingAt': now * 1000})
                 self.controller.report(tag, {'checks': 1, 'kind': 'attention', 'pendingAt': None,
-                                            'message': 'Monitoring paused: ICP rejected access on the province page.'})
+                                            'message': 'Monitoring paused: ICP page did not load within 60 seconds.'})
         restored = Controller(self.root)
         restored.proxy_order = [tag]
         with patch('proxy_monitor.time.time', return_value=1900):

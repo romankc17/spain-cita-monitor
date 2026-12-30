@@ -43,6 +43,18 @@ class DashboardTest(unittest.TestCase):
         self.assertNotIn('PRIVATE', sender.call_args.args[0])
         self.assertEqual(alert_status(self.root / 'slot-alert.json')['state'], 'sent')
 
+    def test_cached_log_refreshes_after_append_and_does_not_share_mutable_rows(self):
+        from monitor_dashboard import read_events
+        path = self.root / 'monitor.log'
+        line = '2026-11-09 18:00:00,000 [isp.decodo.com:10004] Check start granted; province=Madrid\n'
+        path.write_text(line)
+        read_events(path)[0]['title'] = 'changed'
+        self.assertEqual(read_events(path)[0]['title'], 'Check started')
+        with path.open('a') as log:
+            log.write(line.replace('18:00', '18:01'))
+        self.assertEqual(len(read_events(path)), 2)
+        self.assertEqual(read_events(path, limit=1)[0]['time'], read_events(path)[0]['time'])
+
     def test_check_activity_distinguishes_starts_from_successful_results(self):
         (self.root / 'monitor.log').write_text(
             '2026-11-09 18:00:00,000 [isp.decodo.com:10004] Check start granted; minimum pool gap=30s; province=Madrid\n'
@@ -353,6 +365,15 @@ class DashboardTest(unittest.TestCase):
         self.assertIn('customer-mobile_c1952130-cc-es-city-madrid:TEST_PASS@pr.oxylabs.io:7777', lines[0])
         self.assertRegex(lines[1], r'-sessid_oneip-\d{10}-sesstime-1440:TEST_PASS@pr\.oxylabs\.io:7777')
         self.assertEqual(len(self.control.configured()), 2)
+
+    def test_result_page_errors_show_in_activity_without_incrementing_the_check_count(self):
+        (self.root / 'monitor.log').write_text(
+            '2026-12-29 17:45:01,000 [isp.decodo.com:10004] Monitoring paused: ICP returned an empty document on the result page. Check the tab.; province=Madrid; completed checks=0\n'
+            '2026-12-29 17:45:02,000 [isp.decodo.com:10004] Monitoring paused: Browser navigation failed on the procedure page. Error.; province=Madrid; completed checks=0\n')
+        state = snapshot(self.root)
+        self.assertEqual([event['resultPageError'] for event in state['events']], [False, True])
+        self.assertEqual(state['completed'], 0)
+        self.assertEqual(state['successfulChecks'], [])
 
     def test_page_load_timeout_is_an_error_not_an_availability_result(self):
         event = describe_event('Monitoring paused: ICP page did not load within 60 seconds; this proxy attempt ended.')
@@ -857,6 +878,48 @@ class DashboardTest(unittest.TestCase):
             spawn.assert_not_called()
         self.assertTrue(request_path(self.root, tag).exists())
         self.assertFalse(browser_request_path(self.root, tag).exists())
+
+    def test_pool_reset_clears_counts_and_proxy_cooldowns_and_preserves_site_pause(self):
+        tag = 'isp.decodo.com:10004'
+        self.health.update(generatedAt=1000, poolResetSupported=True, sitePauseUntil=2000000)
+        self.health['proxies'][tag].update(checks=42, retryAt=1500000, quarantineUntil=1500000,
+                                           consecutiveCheckFailures=4, lastCheck=900000)
+        self.save_health()
+        controller = Controller(self.root, prepare_ahead=True, shared_browser=True)
+        controller.report(tag, {'kind': 'attention', 'checks': 42, 'lastCheck': 900000,
+                                'sitePauseUntil': 2000000, 'retryAt': 1500000})
+        controller.saved_statuses[tag].update(quarantineUntil=1500000, consecutiveCheckFailures=4)
+        with patch('monitor_dashboard.time.time', return_value=1000), patch.object(self.control, 'owned_pid', return_value=123):
+            self.control.act('reset-pool')
+            self.assertEqual(snapshot(self.root)['completed'], 0)
+            controller.sync_pool_reset([])
+        restored = Controller(self.root, prepare_ahead=True, shared_browser=True)
+        restored.upgrade_quarantines()
+        restored.sync_pool_reset([])
+        row = restored.saved_statuses[tag]
+        self.assertEqual((row['checks'], row['quarantineUntil'], row['consecutiveCheckFailures']), (0, 0, 0))
+        self.assertIsNone(row['retryAt'])
+        self.assertEqual(restored.site_pause_until(), 2000000)
+        self.assertEqual(row['lastCheck'], 900000)
+        restored.report(tag, {**row, 'kind': 'no_slots', 'checks': 1, 'lastCheck': 2100000})
+        restored.sync_pool_reset([])
+        self.assertEqual(snapshot(self.root)['completed'], 1)
+
+    def test_pool_reset_when_stopped_preserves_history_and_blocks_a_possible_slot(self):
+        tag = 'isp.decodo.com:10004'
+        self.health.update(running=False)
+        self.health['proxies'][tag].update(checks=5, quarantineUntil=1500000)
+        self.save_health()
+        (self.root / 'status.json').write_text(json.dumps({tag: {'checks': 5, 'kind': 'attention',
+                                                                   'quarantineUntil': 1500000}}))
+        with patch.object(self.control, 'owned_pid', return_value=None):
+            self.control.act('reset-pool')
+            self.assertEqual(snapshot(self.root)['completed'], 0)
+            self.assertEqual(Controller(self.root).saved_statuses[tag]['quarantineUntil'], 0)
+            self.health['possibleSlotProxy'] = tag
+            self.save_health()
+            with self.assertRaises(ValueError):
+                self.control.act('reset-pool')
 
     def test_reset_request_preserves_results_and_requests_until_monitor_applies_it(self):
         tag = 'isp.decodo.com:10004'

@@ -30,6 +30,16 @@ test("Madrid phases and results are recognized only under their matching provinc
   }
   assert.equal(classify(page({url: URL_ICP.replace("icpplustieb", "icpplustiem"), text: "No hay citas disponibles"})), "no_slots");
 });
+test("Madrid's acCitarB response needs actual availability evidence", () => {
+  const url = URL_ICP.replace('icpplustieb', 'icpplustiem') + 'B';
+  assert.equal(flowPhase(url, 'Madrid'), 'result');
+  assert.equal(flowPhase(url, 'Barcelona'), null);
+  assert.equal(flowPhase(url + 'Other', 'Madrid'), null);
+  assert.equal(classify(page({url, text: 'En este momento no hay citas disponibles'})), 'no_slots');
+  assert.equal(classify(page({url, text: 'No hay citas disponibles para la reserva sin Cl@ve.'})), 'clave_only');
+  assert.equal(classify(page({url, text: ''})), 'attention');
+  assert.equal(classify(page({url, text: 'Access denied'})), 'blocked');
+});
 test("blocks and unfamiliar pages cannot appear healthy", () => {
   assert.equal(classify(page({text: "Request Rejected", bookingControls: true})), "blocked");
   assert.equal(classify(page({text: "Se ha producido un error"})), "attention");
@@ -68,12 +78,60 @@ test("a no-slot message on a form page without its form is reported as a result"
   assert.equal(messages[0].kind, 'no_slots');
 });
 
-test("a rate limit on an information or result page is reported immediately", async () => {
-  for (const phase of ['information', 'result']) {
+test("the validation page can end the check with a back button instead of an appointment menu", async () => {
+  const messages = [];
+  const back = {value: "Volver", click() { assert.fail("unexpected navigation"); }};
+  const context = vm.createContext({location: {href: urls.menu}, URL, Date,
+    setTimeout() {}, setInterval() {}, addEventListener() {},
+    document: {body: {innerText: "No hay citas disponibles para la reserva sin Cl@ve."},
+      querySelector: selector => selector === "#btnEnviar" ? back : null},
+    chrome: {runtime: {onMessage: {addListener() {}}, sendMessage: async message => {
+      messages.push(message);
+      return {};
+    }}}});
+  vm.runInContext(fs.readFileSync(`${__dirname}/classify.js`, 'utf8'), context);
+  vm.runInContext(fs.readFileSync(`${__dirname}/content.js`, 'utf8'), context);
+  await vm.runInContext('inspect()', context);
+  assert.deepEqual(messages.map(message => message.kind), ['clave_only']);
+});
+
+test("a 403 or the plain Forbidden page stops the flow immediately", async () => {
+  const body = "Forbidden\nYou don't have permission to access this resource.";
+  for (const [phase, responseStatus, title, innerText] of [
+    ['procedure', 403, '', ''],
+    ['procedure', 0, '403 Forbidden', body],
+    ['procedure', 0, '', body],
+    ['result', 403, '', 'No hay citas disponibles'],
+  ]) {
     const messages = [];
     const context = vm.createContext({location: {href: urls[phase]}, URL, Date,
-      setTimeout() {}, setInterval() {},
-      document: {title: '429 Too Many Requests', body: {innerText: 'Too Many Requests'}, querySelector: () => null},
+      setTimeout() {}, setInterval() {}, performance: {getEntriesByType: () => [{responseStatus}]},
+      document: {title, body: {innerText}, querySelector: () => null},
+      chrome: {runtime: {sendMessage: async message => {messages.push(message); return {};}}}});
+    vm.runInContext(fs.readFileSync(`${__dirname}/classify.js`, 'utf8'), context);
+    vm.runInContext(fs.readFileSync(`${__dirname}/content.js`, 'utf8'), context);
+    await vm.runInContext('inspect()', context);
+    assert.deepEqual(messages.map(m => [m.kind, m.reason]), [['blocked', 'forbidden']]);
+  }
+  const h = await harness({runner: true, prepareAhead: true, sharedBrowser: true, province: 'Madrid'});
+  await h.message({type: 'start', interval: 180});
+  await h.page('procedure', 'blocked', 'forbidden', 'Madrid', {reason: 'forbidden'});
+  assert.match(h.state().message, /HTTP 403 Forbidden.*procedure page/);
+  assert.equal(h.state().checks, 0);
+  assert.equal(h.state().preparingAt, null);
+  assert.equal(h.applicantRequests.length, 0);
+  assert.deepEqual(h.permissions.map(item => item.path), ['prepare']);
+});
+
+test("a rate limit on an information or result page is reported immediately", async () => {
+  for (const [phase, responseStatus, title] of [
+    ['information', 200, '429 Too Many Requests'], ['result', 200, 'Demasiadas solicitudes'],
+    ['result', 429, ''],
+  ]) {
+    const messages = [];
+    const context = vm.createContext({location: {href: urls[phase]}, URL, Date,
+      setTimeout() {}, setInterval() {}, performance: {getEntriesByType: () => [{responseStatus}]},
+      document: {title, body: {innerText: title}, querySelector: () => null},
       chrome: {runtime: {sendMessage: async message => {messages.push(message); return {};}}}});
     vm.runInContext(fs.readFileSync(`${__dirname}/classify.js`, 'utf8'), context);
     vm.runInContext(fs.readFileSync(`${__dirname}/content.js`, 'utf8'), context);
@@ -127,6 +185,39 @@ test("slow pages are given the full page timeout before reporting an empty docum
   await vm.runInContext('inspect()', context);
   assert.equal(messages.length, 1);
   assert.equal(messages[0].reason, 'empty_document');
+});
+
+test("a loaded blank acCitarB page is an unconfirmed result, not a completed check", async () => {
+  const messages = [];
+  let now = Date.now();
+  class Clock extends Date { static now() { return now; } }
+  const context = vm.createContext({location: {href: urls.result + 'B'}, URL, Date: Clock,
+    setTimeout() {}, setInterval() {},
+    document: {readyState: 'complete', title: '', body: {innerText: ''},
+      querySelector: () => null, querySelectorAll: () => []},
+    chrome: {runtime: {sendMessage: async message => {messages.push(message); return {};}}}});
+  vm.runInContext(fs.readFileSync(`${__dirname}/classify.js`, 'utf8'), context);
+  vm.runInContext(fs.readFileSync(`${__dirname}/content.js`, 'utf8'), context);
+  await vm.runInContext('inspect()', context);
+  assert.equal(messages.length, 0);
+  now += 5000;
+  await vm.runInContext('inspect()', context);
+  assert.deepEqual(messages.map(m => [m.kind, m.reason]), [['attention', 'empty_document']]);
+});
+
+test("a visible no-slot message split over lines is reported while deferred scripts are loading", async () => {
+  const messages = [];
+  const context = vm.createContext({location: {href: urls.result}, URL, Date,
+    setTimeout() {}, setInterval() {},
+    performance: {getEntriesByType: () => [{domContentLoadedEventStart: 0}]},
+    document: {readyState: 'interactive', addEventListener() {},
+      body: {innerText: 'En este momento no hay\n citas  disponibles para la reserva sin Cl@ve.'},
+      querySelector: () => null, querySelectorAll: () => []},
+    chrome: {runtime: {sendMessage: async message => {messages.push(message); return {};}}}});
+  vm.runInContext(fs.readFileSync(`${__dirname}/classify.js`, 'utf8'), context);
+  vm.runInContext(fs.readFileSync(`${__dirname}/content.js`, 'utf8'), context);
+  await vm.runInContext('inspect()', context);
+  assert.deepEqual(messages.map(m => m.kind), ['clave_only']);
 });
 
 test("a result page is checked even when an external stylesheet has not loaded", async () => {
@@ -621,7 +712,7 @@ test("the cached form never submits on restore and accepts only one worker actio
   const events = {}, notices = [], replies = [];
   let handleMessage;
   let clicks = 0;
-  const control = {disabled: false, getClientRects: () => [{}], click: () => { clicks++; }};
+  const control = {value: 'Solicitar Cita', disabled: false, getClientRects: () => [{}], click: () => { clicks++; }};
   const context = vm.createContext({URL, location: {href: urls.menu}, Date, setTimeout() {}, setInterval() {},
     document: {querySelector: () => control},
     addEventListener: (type, handler) => { events[type] = handler; },
@@ -737,27 +828,34 @@ test("content follows only the official form controls and never clicks booking c
   }
 });
 
-test("trusted pointer input hovers the form control before activating it", async () => {
-  let clicked = 0;
-  const pointers = [], messages = [];
-  const button = {textContent: 'Presentación sin Cl@ve', value: '', scrollIntoView() {},
-    getBoundingClientRect: () => ({left: 100, top: 80, width: 40, height: 20}), click() { clicked++; }};
-  const context = vm.createContext({location: {href: urls.information}, URL, Date,
+test("document_end waits for DOMContentLoaded and a usable button, then acts once", async () => {
+  let clicked = 0, domReady, changed;
+  const messages = [];
+  const button = {textContent: 'Presentación sin Cl@ve', disabled: true, click() { clicked++; }};
+  const context = vm.createContext({location: {href: urls.information}, URL, Date, Promise,
     setTimeout() {}, setInterval() {},
-    document: {body: {innerText: 'Presentación sin Cl@ve'}, querySelector: selector => selector === '#btnEntrar' ? button : null},
+    performance: {getEntriesByType: () => [{domContentLoadedEventStart: 0}]},
+    MutationObserver: class { constructor(callback) { changed = callback; } observe() {} },
+    document: {readyState: 'interactive', documentElement: {}, body: {innerText: button.textContent},
+      addEventListener(type, cb) { if (type === 'DOMContentLoaded') domReady = cb; },
+      querySelector: selector => selector === '#btnEntrar' ? button : null},
     chrome: {runtime: {sendMessage: async message => {
-      if (message.type === 'pointer') { pointers.push(message); return {done: true}; }
       messages.push(message);
-      return {action: 'information', province: 'Barcelona', trustedInput: true};
+      return {action: 'information', province: 'Barcelona'};
     }}}});
   vm.runInContext(fs.readFileSync(`${__dirname}/classify.js`, 'utf8'), context);
   vm.runInContext(fs.readFileSync(`${__dirname}/content.js`, 'utf8'), context);
-  await vm.runInContext('inspect()', context);
-  assert.equal(messages.length, 1);
-  assert.equal(pointers.length, 1);
-  assert.equal(pointers[0].click, false);
-  assert.ok(pointers[0].x >= 100 && pointers[0].x <= 140);
-  assert.ok(pointers[0].y >= 80 && pointers[0].y <= 100);
+  changed();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(messages.length, 0);
+  domReady();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(messages.length, 0);
+  button.disabled = false;
+  changed();
+  changed();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(messages.map(message => message.type), ['page']);
   assert.equal(clicked, 1);
 });
 
@@ -836,12 +934,15 @@ test("content inspects as soon as a mutation exposes the expected control", asyn
     Event: class {}, setTimeout() {}, setInterval() {}, Promise,
     MutationObserver: class { constructor(callback) { observer = callback; } observe() {} },
     document: {documentElement: {}, body: {innerText: ''},
-      querySelector: selector => ready && selector === 'select[id^="tramiteGrupo"]' ? {} : null,
-      querySelectorAll: () => []},
+      querySelector: selector => selector === '#sede' ? {selectedOptions: [{}]} : {},
+      querySelectorAll: () => [{options: ready ? [{textContent: 'TOMA DE HUELLAS'}] : []}]},
     chrome: {runtime: {sendMessage: async message => { messages.push(message); return {}; }}},
   });
   vm.runInContext(fs.readFileSync(`${__dirname}/classify.js`, 'utf8'), context);
   vm.runInContext(fs.readFileSync(`${__dirname}/content.js`, 'utf8'), context);
+  observer();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(messages.length, 0);
   ready = true;
   observer();
   await new Promise(resolve => setImmediate(resolve));
@@ -1407,7 +1508,8 @@ test('shared Chrome submits a prepared menu as soon as its turn is granted', asy
   const response = await prepareToMenu(h);
   assert.equal(response.action, 'menu');
   assert.equal(response.park, false);
-  assert.equal(response.delayMs, 2000);
+  assert.equal(response.delayMs, undefined);
+  assert.equal(response.beforeMs, undefined);
   assert.equal(h.state().phase, 'result');
   assert.ok(h.state().pendingAt > 0);
   assert.equal(h.permissions.filter(item => item.path === 'turn').length, 1);
@@ -1443,15 +1545,16 @@ test('stale shared menus are rebuilt instead of submitting an expired F5 token',
   assert.ok(stale.navigations.includes(procedureUrls.Barcelona));
 });
 
-test('shared Chrome preparation uses faster form pacing than isolated sessions', async () => {
+test('shared Chrome acts on ready forms without pointer, typing or timer delays', async () => {
   const h = await harness({runner: true, prepareAhead: true, freshForms: true, sharedBrowser: true});
   await h.message({type: 'start', interval: 180});
-  const procedure = await h.page('procedure');
-  assert.equal(procedure.beforeMs, 800);
-  assert.equal(procedure.delayMs, 800);
-  await h.page('information');
-  const identity = await h.page('identity');
-  assert.equal(identity.typeDelayMs, 50);
+  for (const phase of ['procedure', 'information', 'identity', 'menu']) {
+    const response = await h.page(phase);
+    assert.equal(response.action, phase);
+    for (const key of ['beforeMs', 'delayMs', 'typeDelayMs', 'trustedInput']) {
+      assert.equal(response[key], undefined);
+    }
+  }
 });
 
 test('a single session prepares fresh forms in the same tab even when Chrome caches the menu', async () => {
@@ -1485,7 +1588,7 @@ test('fresh menu content parks without clicking and accepts only one scheduled s
   let pageShow;
   let clicks = 0;
   const replies = [];
-  const control = {disabled: false, getClientRects: () => [{}], click: () => { clicks++; }};
+  const control = {value: 'Solicitar Cita', disabled: false, getClientRects: () => [{}], click: () => { clicks++; }};
   const context = vm.createContext({URL, location: {href: urls.menu}, Date, setTimeout() {}, setInterval() {},
     document: {body: {innerText: 'Solicitar Cita'}, querySelector: () => control},
     addEventListener: (type, handler) => { if (type === 'pageshow') pageShow = handler; },
@@ -1496,6 +1599,10 @@ test('fresh menu content parks without clicking and accepts only one scheduled s
   await vm.runInContext('inspect()', context);
   pageShow({persisted: false});
   assert.equal(clicks, 0);
+  control.value = 'Volver';
+  handleMessage({type: 'submit-parked-menu'}, {id: 'test-extension'}, response => assert.equal(response.submitted, false));
+  assert.equal(clicks, 0);
+  control.value = 'Solicitar Cita';
   for (const sender of ['other-extension', 'test-extension', 'test-extension']) {
     handleMessage({type: 'submit-parked-menu'}, {id: sender}, response => replies.push(response.submitted));
   }

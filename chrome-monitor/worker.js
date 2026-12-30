@@ -11,14 +11,10 @@ const BACK_GRACE = 15000;
 const MENU_LIFETIME = 600000;
 const FORM_STEP_BEFORE_MS = 3000;
 const FORM_STEP_DELAY_MS = 3000;
-const SHARED_FORM_STEP_BEFORE_MS = 800;
-const SHARED_FORM_STEP_DELAY_MS = 800;
 const TYPE_DELAY_MS = 95;
-const SHARED_TYPE_DELAY_MS = 50;
 const SMS_POLL_MS = 3000;
 const POST_SUCCESS_SECONDS = 20;
 const SHARED_PREPARATION_MS = 2000;
-const SHARED_MENU_SETTLE_MS = 2000;
 const SHARED_MENU_FRESH_MS = 60000;
 const SHARED_SITE_RETRY_MS = 60000;
 const SHARED_FAILURE_RETRY_MS = 30000;
@@ -29,44 +25,6 @@ const PROCEDURE_URLS = {
 };
 let PROVINCE = RUNNER?.province || "Barcelona";
 let checkTimer = null;
-const pointer = {x: 180, y: 220, tabs: new Set()};
-async function readyDebugger(tabId) {
-  if (!chrome.debugger || !RUNNER?.sharedBrowser || !Number.isInteger(tabId)) return false;
-  if (pointer.tabs.has(tabId)) return true;
-  try {
-    await chrome.debugger.attach({tabId}, "1.3");
-  } catch (error) {
-    if (!/already attached/i.test(String(error?.message || error))) return false;
-  }
-  pointer.tabs.add(tabId);
-  return true;
-}
-async function trustedPointer(sender, message) {
-  const tabId = sender?.tab?.id;
-  const x = Number(message.x), y = Number(message.y);
-  if (!Number.isFinite(x) || !Number.isFinite(y) || !(await readyDebugger(tabId))) return {done: false};
-  const target = chrome.debugger.sendCommand.bind(chrome.debugger);
-  const send = params => target({tabId}, "Input.dispatchMouseEvent", params);
-  const distance = Math.hypot(x - pointer.x, y - pointer.y);
-  const steps = Math.max(5, Math.min(18, Math.round(distance / 35) + 5));
-  const bend = () => (Math.random() - 0.5) * Math.min(70, distance / 4);
-  const cx = (pointer.x + x) / 2 + bend(), cy = (pointer.y + y) / 2 + bend();
-  for (let step = 1; step <= steps; step++) {
-    const t = step / steps;
-    const u = 1 - t;
-    const px = u * u * pointer.x + 2 * u * t * cx + t * t * x;
-    const py = u * u * pointer.y + 2 * u * t * cy + t * t * y;
-    await send({type: "mouseMoved", x: Math.round(px), y: Math.round(py), button: "none", buttons: 0});
-    await new Promise(resolve => setTimeout(resolve, 12 + Math.floor(Math.random() * 16)));
-  }
-  if (message.click === true) {
-    await send({type: "mousePressed", x: Math.round(x), y: Math.round(y), button: "left", buttons: 1, clickCount: 1});
-    await new Promise(resolve => setTimeout(resolve, 45 + Math.floor(Math.random() * 45)));
-    await send({type: "mouseReleased", x: Math.round(x), y: Math.round(y), button: "left", buttons: 0, clickCount: 1});
-  }
-  pointer.x = x; pointer.y = y;
-  return {done: true};
-}
 const flowPhase = url => IcpMonitor.flowPhase(url, PROVINCE);
 let queue = Promise.resolve();
 function serial(task) {
@@ -118,7 +76,7 @@ async function bookingTabReady(current) {
   try {
     const tab = await chrome.tabs.get(current.tabId);
     if (tab.status !== "complete" || tab.pendingUrl ||
-        !["acCitar", "acVerFormulario", "acVerificaSede", "acOfertarCita", "acVerificarCita", "acGrabarCita"].includes(bookingPath(tab.url))) return false;
+        !["acCitar", "acCitarB", "acVerFormulario", "acVerificaSede", "acOfertarCita", "acVerificarCita", "acGrabarCita"].includes(bookingPath(tab.url))) return false;
     const page = await chrome.tabs.sendMessage(current.tabId, {type: "current-document"}, {documentId: current.documentId});
     return page?.documentToken === current.documentToken;
   } catch { return false; }
@@ -310,6 +268,9 @@ async function parkedMenuReady(current, tab) {
     return response?.ready === true;
   } catch { return false; }
 }
+function submitParkedMenu(tab, current) {
+  return chrome.tabs.sendMessage(tab.id, {type: "submit-parked-menu"}, {documentId: current.menuDocumentId});
+}
 async function runnerPermission(path, body = {}) {
   const headers = {"X-ICP-Extension": chrome.runtime.id};
   const health = await fetch(`${BRIDGE}/health`, {headers, signal: AbortSignal.timeout(3000)});
@@ -406,8 +367,7 @@ async function refreshPrepared(current, tab) {
   await armPageTimeout();
   try {
     const response = DIRECT_API ? await submitDirectAvailability(tab, current) :
-      await chrome.tabs.sendMessage(tab.id, {type: "submit-parked-menu",
-        trustedInput: !!(RUNNER?.sharedBrowser && chrome.debugger)}, {documentId: current.menuDocumentId});
+      await submitParkedMenu(tab, current);
     if (response?.submitted === true) {
       if (DIRECT_API && ["no_slots", "clave_only"].includes(response.outcome)) {
         await chrome.alarms.clear(TIMEOUT);
@@ -493,8 +453,7 @@ async function refresh() {
   if (reuseMenu) {
     let response;
     try {
-      response = await chrome.tabs.sendMessage(tab.id, {type: "submit-parked-menu",
-        trustedInput: !!(RUNNER?.sharedBrowser && chrome.debugger)}, {documentId: current.menuDocumentId});
+      response = await submitParkedMenu(tab, current);
     } catch {
       await pause("Monitoring paused: ICP did not confirm the restored menu action.");
       return;
@@ -597,7 +556,6 @@ async function bookingStep(current, sender, {step, documentToken}) {
 }
 
 async function command(message, sender) {
-  if (message.type === "pointer") return trustedPointer(sender, message);
   if (message.type === "state") return {...await state(), province: PROVINCE, runner: !!RUNNER};
   if (message.type === "start") {
     if (RUNNER?.inspectionOnly) return await state();
@@ -726,7 +684,9 @@ async function command(message, sender) {
         access_denied: "ICP returned an access-denied page", javascript_required: "ICP returned a JavaScript-required page",
         session_expired: "ICP reported an expired session", maintenance: "ICP reported maintenance",
         site_error: "ICP reported an internal or unavailable-service error", empty_document: "ICP returned an empty document"};
-      const detail = message.kind === "blocked" ? "ICP rejected access" : reasons[message.reason] || "ICP returned an unfamiliar form";
+      const detail = message.kind === "blocked"
+        ? (message.reason === "forbidden" ? "ICP rejected access (HTTP 403 Forbidden)" : "ICP rejected access")
+        : reasons[message.reason] || "ICP returned an unfamiliar form";
       await pause(`Monitoring paused: ${detail} on the ${phase} page.${supportIdSuffix(message.supportId)} Check the tab.`);
       return {};
     }
@@ -750,9 +710,7 @@ async function command(message, sender) {
           kind: "checking", message: "Checking slots from the prepared appointment menu."});
         await chrome.alarms.create(TIMEOUT, {when: Date.now() + FLOW_TIMEOUT});
         await armPageTimeout();
-        return {action: "menu", park: false, ...(RUNNER?.sharedBrowser ? {trustedInput: !!chrome.debugger} : {}),
-          ...(RUNNER ? {beforeMs: RUNNER.sharedBrowser ? SHARED_FORM_STEP_BEFORE_MS : FORM_STEP_BEFORE_MS,
-            delayMs: RUNNER.sharedBrowser ? SHARED_MENU_SETTLE_MS : FORM_STEP_DELAY_MS} : {})};
+        return {action: "menu", park: false};
       }
       await waitForTurn(Number.isFinite(turn.retryAt) ? turn.retryAt : Date.now() + 1000, true);
       return {park: true};
@@ -798,10 +756,8 @@ async function command(message, sender) {
       }
       await armPageTimeout();
       return {action: phase, province: PROVINCE,
-        ...(RUNNER?.sharedBrowser ? {trustedInput: !!chrome.debugger} : {}),
-        ...(RUNNER ? {beforeMs: RUNNER.sharedBrowser ? SHARED_FORM_STEP_BEFORE_MS : FORM_STEP_BEFORE_MS,
-          delayMs: RUNNER.sharedBrowser ? (phase === "menu" ? SHARED_MENU_SETTLE_MS : SHARED_FORM_STEP_DELAY_MS) : FORM_STEP_DELAY_MS} : {}),
-        ...(RUNNER && phase === "identity" ? {typeDelayMs: RUNNER.sharedBrowser ? SHARED_TYPE_DELAY_MS : TYPE_DELAY_MS} : {}),
+        ...(RUNNER && !RUNNER.sharedBrowser ? {beforeMs: FORM_STEP_BEFORE_MS, delayMs: FORM_STEP_DELAY_MS} : {}),
+        ...(RUNNER && !RUNNER.sharedBrowser && phase === "identity" ? {typeDelayMs: TYPE_DELAY_MS} : {}),
         ...(applicant ? {applicant} : {})};
     }
     if (!["no_slots", "clave_only", "possible_slots"].includes(message.kind)) return {};

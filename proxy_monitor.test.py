@@ -17,6 +17,29 @@ from proxy_monitor import (cleanup_crashpad_handlers, disable_chrome_translate, 
                              SharedBrowserSession, tiled_window_flags)
 
 
+class PlaywrightResultTest(unittest.IsolatedAsyncioTestCase):
+    async def test_new_document_on_menu_url_reports_one_result_to_dashboard(self):
+        from monitor_dashboard import snapshot
+        from playwright_monitor import ContextWorker, ORIGIN
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            controller = Controller(root, prepare_ahead=True, shared_browser=True)
+            tag = 'isp.decodo.com:10004'
+            session = BrowserSession('http://user:secret@isp.decodo.com:10004', Path('/browser'),
+                                     root, 30, controller, 'Madrid', tag=tag)
+            worker = ContextWorker([session])
+            worker.page = Mock(url=f'{ORIGIN}/icpplustiem/acValidarEntrada')
+            worker.started = worker.prepared = 0
+            controller.report(tag, {'checks': 1, 'kind': 'checking', 'phase': 'result', 'province': 'Madrid'})
+            worker.messages.put_nowait(('new-document', {'url': worker.page.url,
+                'message': {'type': 'page', 'phase': 'menu', 'kind': 'no_slots'}}))
+            await worker.follow_pages()
+            health = write_health(controller, [session], 'Madrid', 30, browser=[worker])
+            state = snapshot(root, health)
+            self.assertEqual(state['completed'], 2)
+            self.assertEqual([e['title'] for e in state['successfulChecks']], ['No appointments available'])
+
+
 class RoundRobinTest(unittest.TestCase):
     def test_restart_does_not_replay_old_rejection_or_reschedule_saved_retry(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -50,17 +73,41 @@ class RoundRobinTest(unittest.TestCase):
             self.assertEqual(self.controller.resource_order(), ['unknown', 'older', 'healthy', 'failed', 'proven'])
             self.assertEqual(self.controller.scheduling_order(), ['unknown', 'older', 'healthy', 'failed', 'proven'])
 
-    def test_rate_limit_pauses_the_whole_pool_for_thirty_minutes_across_restart(self):
+    def test_single_rate_limit_quarantines_only_that_proxy_across_restart(self):
         with tempfile.TemporaryDirectory() as directory, patch('proxy_monitor.time.time', return_value=1000):
             root = Path(directory)
             controller = Controller(root, prepare_ahead=True)
-            controller.report('first', {'checks': 0, 'kind': 'checking', 'preparingAt': 998000})
+            controller.report('first', {'checks': 0, 'kind': 'checking', 'preparingAt': 998000,
+                                        'lastPreparationAt': 998000})
             controller.report('first', {'checks': 0, 'kind': 'attention',
                 'message': 'Monitoring paused: ICP returned 429 Too Many Requests on the information page. Check the tab.'})
             restored = Controller(root, prepare_ahead=True)
-            self.assertEqual(restored.site_pause_until(), 2800000)
-            self.assertEqual(restored.acquire_preparation('other', 30, 30), {'granted': False, 'retryAt': 2800000})
-            self.assertFalse(restored.can_start_browser('other', []))
+            self.assertEqual(restored.site_pause_until(), 0)
+            self.assertEqual(restored.saved_statuses['first']['quarantineUntil'], 2800000)
+            with patch('proxy_monitor.time.time', return_value=1030):
+                self.assertTrue(restored.acquire_preparation('other', 30, 30)['granted'])
+            with patch('proxy_monitor.time.time', return_value=1000):
+                denied = restored.acquire_turn('first', 30, 30, 'Madrid')
+            self.assertFalse(denied['granted'])
+            self.assertGreaterEqual(denied['retryAt'], 2800000)
+
+    def test_repeated_rate_limits_only_quarantine_those_proxies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch('proxy_monitor.time.time', return_value=1000):
+                controller = Controller(root, prepare_ahead=True)
+                for tag in ('first', 'second', 'third'):
+                    controller.report(tag, {'checks': 0, 'kind': 'checking', 'preparingAt': 998000,
+                                            'lastPreparationAt': 998000})
+                    controller.report(tag, {'checks': 0, 'kind': 'attention',
+                        'message': 'Monitoring paused: ICP returned 429 Too Many Requests on the information page. Check the tab.'})
+                    self.assertEqual(controller.site_pause_until(), 0)
+                    self.assertEqual(controller.saved_statuses[tag]['quarantineUntil'], 2800000)
+            restored = Controller(root, prepare_ahead=True)
+            with patch('proxy_monitor.time.time', return_value=1000):
+                self.assertTrue(restored.can_start_browser('fourth', []))
+                with patch('proxy_monitor.time.time', return_value=1030):
+                    self.assertTrue(restored.acquire_preparation('fourth', 30, 30)['granted'])
 
     def test_first_site_rejection_pauses_both_grants_and_survives_restart(self):
         with tempfile.TemporaryDirectory() as directory, patch('proxy_monitor.time.time', return_value=1000):
@@ -634,11 +681,12 @@ class PrepareAheadTest(unittest.TestCase):
             self.assertFalse(self.controller.acquire_preparation('first', 300, 30)['granted'])
             self.assertFalse(self.controller.acquire_turn('first', 300, 30, 'Madrid')['granted'])
 
-    def test_granted_preparation_site_failure_adds_a_strike_without_a_completed_check(self):
+    def test_granted_preparation_proxy_failure_adds_a_strike_without_a_completed_check(self):
         with patch('proxy_monitor.time.time', return_value=1000):
             self.controller.acquire_preparation('first', 300, 30)
             self.controller.report('first', {'checks': 0, 'kind': 'attention', 'running': True,
-                'preparingAt': None, 'retryAt': 1400000, 'message': 'Monitoring paused: ICP rejected access'})
+                'preparingAt': None, 'retryAt': 1400000,
+                'message': 'Monitoring paused: ICP page did not load within 60 seconds.'})
             self.assertEqual(self.controller.acquire_preparation('first', 300, 30)['retryAt'], 1400000)
         saved = self.controller.saved_statuses['first']
         self.assertEqual((saved['consecutiveCheckFailures'], saved['checks']), (1, 0))
@@ -651,7 +699,7 @@ class PrepareAheadTest(unittest.TestCase):
             self.controller.acquire_preparation('first', 300, 30)
             self.controller.report('first', {'checks': 1, 'kind': 'attention', 'running': True,
                 'lastCheck': 950000, 'preparingAt': None, 'retryAt': 1400000,
-                'message': 'Monitoring paused: ICP rejected access'})
+                'message': 'Monitoring paused: ICP page did not load within 60 seconds.'})
         saved = self.controller.saved_statuses['first']
         self.assertEqual((saved['checks'], saved['consecutiveCheckFailures'], saved['lastAttemptAt']),
                          (1, 1, 900000))
@@ -902,19 +950,65 @@ class RunnerControllerTest(unittest.TestCase):
                 controller.report('first', {'checks': 0, 'kind': 'attention', 'message': message})
             self.assertEqual(controller.site_pause_until(), 0)
 
-    def test_shared_browser_rejections_never_pause_the_pool(self):
-        with tempfile.TemporaryDirectory() as directory:
+    def test_shared_browser_forbidden_quarantines_only_the_blocked_proxy(self):
+        with tempfile.TemporaryDirectory() as directory, patch('proxy_monitor.time.time', return_value=1000):
             root = Path(directory)
             controller = Controller(root, prepare_ahead=True, shared_browser=True)
-            for message in ('Monitoring paused: ICP rejected access on the procedure page.',
-                            'Monitoring paused: ICP returned 429 Too Many Requests on the information page.'):
-                def reject(at, tag):
-                    with patch('proxy_monitor.time.time', return_value=at):
-                        controller.report(tag, {'checks': 0, 'kind': 'checking', 'preparingAt': round(at * 1000) - 2000})
-                        controller.report(tag, {'checks': 0, 'kind': 'attention', 'message': message})
-                for index, at in enumerate((1000, 1010, 1020, 1030)):
-                    reject(at, f'proxy-{index}')
-                self.assertEqual(controller.site_pause_until(), 0)
+            controller.report('first', {'checks': 0, 'kind': 'checking', 'preparingAt': 998000,
+                                        'lastPreparationAt': 998000})
+            controller.report('first', {'checks': 0, 'kind': 'attention',
+                'message': 'Monitoring paused: ICP rejected access (HTTP 403 Forbidden) on the procedure page.'})
+            restored = Controller(root, prepare_ahead=True, shared_browser=True)
+            self.assertEqual(restored.site_pause_until(), 0)
+            self.assertEqual(restored.saved_statuses['first']['quarantineUntil'], 2800000)
+            with patch('proxy_monitor.time.time', return_value=1030):
+                self.assertTrue(restored.acquire_preparation('second', 30, 30)['granted'])
+            with patch('proxy_monitor.time.time', return_value=1000):
+                denied = restored.acquire_turn('first', 30, 30, 'Madrid')
+            self.assertFalse(denied['granted'])
+            self.assertGreaterEqual(denied['retryAt'], 2800000)
+
+    def test_shared_browser_rate_limit_quarantines_only_the_throttled_proxy(self):
+        with tempfile.TemporaryDirectory() as directory, patch('proxy_monitor.time.time', return_value=1000):
+            root = Path(directory)
+            controller = Controller(root, prepare_ahead=True, shared_browser=True)
+            controller.report('first', {'checks': 0, 'kind': 'checking', 'preparingAt': 998000,
+                                        'lastPreparationAt': 998000})
+            controller.report('first', {'checks': 0, 'kind': 'attention',
+                'message': 'Monitoring paused: ICP returned 429 Too Many Requests on the information page.'})
+            restored = Controller(root, prepare_ahead=True, shared_browser=True)
+            self.assertEqual(restored.site_pause_until(), 0)
+            self.assertEqual(restored.saved_statuses['first']['quarantineUntil'], 2800000)
+            self.assertEqual(restored.saved_statuses['first']['consecutiveCheckFailures'], 1)
+            self.assertTrue(restored.acquire_preparation('second', 30, 30)['granted'])
+
+    def test_shared_rotation_uses_all_eligible_endpoints_before_repeating(self):
+        with tempfile.TemporaryDirectory() as directory, patch('proxy_monitor.time.time', return_value=1000), \
+                patch('proxy_monitor.random.shuffle'), patch('proxy_monitor.ProxyOwnership'):
+            root = Path(directory)
+            tags = ['disabled', 'quarantined', 'cooling', 'recent', 'older', 'unused']
+            set_proxy_disabled(root, 'disabled', True)
+            (root / 'status.json').write_text(json.dumps({
+                'quarantined': {'checks': 0, 'quarantineUntil': 1100000},
+                'cooling': {'checks': 0, 'retryAt': 1100000},
+                'recent': {'checks': 0, 'lastPreparationAt': 900000},
+                'older': {'checks': 0, 'lastAttemptAt': 800000},
+            }))
+            restored = Controller(root, prepare_ahead=True, shared_browser=True, shared_workers=2)
+            restored.proxy_order = tags
+            sessions = [BrowserSession(f'http://user:secret@proxy.example:{port}', Path('/browser'),
+                                       root, 30, restored, tag=tag)
+                        for port, tag in enumerate(tags, start=10000)]
+            first, second = [SharedBrowserSession(sessions, index=i) for i in range(2)]
+            self.addCleanup(first.close)
+            self.addCleanup(second.close)
+            self.assertIsNone(first.select_proxy())
+            self.assertIsNone(second.select_proxy())
+            self.assertEqual((first.tag, second.tag), ('unused', 'older'))
+            restored.report('unused', {'checks': 0, 'kind': 'checking', 'lastStart': 950000})
+            first.close()
+            self.assertIsNone(first.select_proxy())
+            self.assertEqual(first.tag, 'recent')
 
     def test_shared_browser_recycles_chrome_with_a_fresh_profile_after_a_flow(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1194,6 +1288,21 @@ class RunnerControllerTest(unittest.TestCase):
             self.assertEqual(controller.acquire_preparation('first', 30, 30)['granted'], True)
             self.assertEqual(controller.active_flow_count(), 1)
 
+    def test_reset_does_not_restore_old_preparations_as_live_workers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / 'status.json').write_text(json.dumps({
+                'previous': {'checks': 0, 'running': True, 'kind': 'checking',
+                             'preparingAt': 900000, 'phase': 'procedure'}
+            }))
+            controller = Controller(path, prepare_ahead=True, shared_browser=True, shared_workers=2)
+            controller.report('active', {'checks': 0, 'running': True, 'kind': 'checking', 'preparingAt': 950000})
+            reset_countdowns(path)
+            controller.sync_countdown_reset([Mock(tag=tag, reset_applied_at=0) for tag in ('previous', 'active')])
+            self.assertEqual(controller.active_flow_count(), 1)
+            self.assertIsNone(controller.saved_statuses['previous']['preparingAt'])
+            self.assertEqual(controller.saved_statuses['active']['preparingAt'], 950000)
+
     def test_shared_browser_gap_setting_applies_immediately(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
@@ -1211,6 +1320,28 @@ class RunnerControllerTest(unittest.TestCase):
             self.assertEqual(controller.pool_due_at(12), 1012000)
             health = write_health(controller, sessions, 'Madrid', 30)
             self.assertEqual(health['minimumPoolGapSeconds'], 12)
+            self.assertEqual(health['preparationGapSeconds'], 2)
+
+    def test_shared_prepared_menu_can_take_the_first_eligible_turn_after_rotation(self):
+        with tempfile.TemporaryDirectory() as directory, patch('proxy_monitor.time.time', return_value=1000) as clock:
+            path = Path(directory)
+            (path / 'schedule-settings.json').write_text(json.dumps({'workers': 1, 'gapSeconds': 12}))
+            controller = Controller(path, prepare_ahead=True, shared_browser=True)
+            controller.proxy_order = ['first']
+            controller.report('first', {'checks': 1, 'kind': 'no_slots', 'lastCheck': 990000, 'lastAttemptAt': 985000})
+            session = BrowserSession('http://user:secret@proxy.example:10008', Path('/browser'),
+                                     path, 30, controller, tag='first')
+            browser = SharedBrowserSession([session])
+            self.addCleanup(browser.close)
+            self.assertEqual(browser.select_proxy(), 1005000)
+            clock.return_value = 1005
+            with patch('proxy_monitor.ProxyOwnership'):
+                self.assertIsNone(browser.select_proxy())
+            self.assertTrue(controller.acquire_preparation('first', 30, 30)['granted'])
+            controller.report('first', {'checks': 1, 'running': True, 'kind': 'checking',
+                                        'phase': 'menu', 'province': 'Madrid', 'warmUntil': 1605000})
+            self.assertTrue(controller.acquire_turn('first', 30, 30, 'Madrid')['granted'])
+            self.assertFalse(controller.acquire_turn('first', 30, 30, 'Madrid')['granted'])
 
     def test_shared_chrome_rotates_only_between_complete_flows(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1347,7 +1478,8 @@ class RunnerControllerTest(unittest.TestCase):
                 try:
                     manifest = json.loads((session.directory / 'extension/manifest.json').read_text())
                     self.assertIn('cookies', manifest['permissions'])
-                    self.assertIn('debugger', manifest['permissions'])
+                    self.assertNotIn('debugger', manifest['permissions'])
+                    self.assertEqual(manifest['content_scripts'][0]['run_at'], 'document_end')
                     self.assertIn('https://*.administracionelectronica.gob.es/*', manifest['host_permissions'])
                 finally:
                     session.close()
@@ -1673,7 +1805,7 @@ class RunnerControllerTest(unittest.TestCase):
             self.assertTrue(recover_unresponsive_browser(session, controller))
             saved = controller.saved_statuses[session.tag]
             self.assertEqual(controller.active_flow_count(), 0)
-            self.assertEqual((saved['checks'], saved['consecutiveCheckFailures']), (4, 1))
+            self.assertEqual((saved['checks'], saved['consecutiveCheckFailures']), (4, 0))
             self.assertIn('ICP rejected', saved['message'])
             self.assertGreaterEqual(saved['retryAt'], 1300000)
 

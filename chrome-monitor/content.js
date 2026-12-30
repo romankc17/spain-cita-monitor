@@ -20,15 +20,45 @@ chrome.runtime.onMessage?.addListener((message, sender, respond) => {
   if (sender.id === chrome.runtime.id && message.type === "current-document") respond({documentToken});
 });
 const PROCEDURES = 'select[id^="tramiteGrupo"]';
+const fingerprinting = option => /TOMA DE HUELLAS|FINGERPRINTING/i.test(option.textContent);
 const controls = {province: "#form", procedure: PROCEDURES,
   information: "#btnEntrar", identity: "#txtIdCitado", menu: "#btnEnviar"};
+const submitButtons = {province: "#btnAceptar", procedure: "#btnAceptar", information: "#btnEntrar",
+  identity: "#btnEnviar", menu: "#btnEnviar"};
+function appointmentButton(button) {
+  return !!button && !button.disabled &&
+    bookingText(button.value || button.innerText || button.textContent) === "SOLICITAR CITA";
+}
+function withoutClave(button) {
+  return /\bSIN\s+CL@VE\b/.test(bookingText(button.innerText || button.textContent || button.value));
+}
+function formReady(control) {
+  if (!control) return false;
+  const button = document.querySelector(submitButtons[phase]);
+  if (!button) return false;
+  if (phase === "menu") return appointmentButton(button);
+  if (phase === "information") return !button.disabled && withoutClave(button);
+  if (phase === "procedure") {
+    const office = document.querySelector("#sede");
+    return !!office?.selectedOptions?.length && !office.disabled &&
+      [...document.querySelectorAll(PROCEDURES)].some(group =>
+        !group.disabled && [...group.options].some(fingerprinting));
+  }
+  if (phase === "identity") {
+    const nie = document.querySelector("#rdbTipoDocNie");
+    const countries = document.querySelector("#txtPaisNac")?.options || [];
+    return !!nie && !nie.disabled && !!document.querySelector("#txtDesCitado") &&
+      [...countries].some(option => !option.disabled && !["", "-1", "0"].includes(option.value));
+  }
+  return !control.disabled && !button.disabled;
+}
 if (phase === "menu") {
   const reportCache = type => {
     chrome.runtime.sendMessage({type}).catch(() => {});
   };
   const ready = () => {
     const button = document.querySelector(controls.menu);
-    return !!button && !button.disabled && button.getClientRects().length > 0;
+    return appointmentButton(button) && button.getClientRects().length > 0;
   };
   addEventListener("pagehide", event => {
     if (event.persisted) reportCache("menu-cache");
@@ -48,8 +78,7 @@ if (phase === "menu") {
       if (canSubmit) {
         menuParked = false;
         const control = document.querySelector(controls.menu);
-        if (message.trustedInput === true) movePointer(control, false).then(() => control.click());
-        else control.click();
+        control.click();
       }
     }
   });
@@ -240,49 +269,13 @@ function bookingEvidence() {
   return officeCount || sortedDates.length || sortedTimes.length
     ? {officeCount, dates: sortedDates, times: sortedTimes} : null;
 }
-function pointerPoint(target) {
-  const rect = target.getBoundingClientRect();
-  if (!rect || !rect.width || !rect.height) return null;
-  const x = Math.round(rect.left + rect.width * (0.35 + Math.random() * 0.3));
-  const y = Math.round(rect.top + rect.height * (0.35 + Math.random() * 0.3));
-  const width = typeof globalThis.innerWidth === "number" ? globalThis.innerWidth : Infinity;
-  const height = typeof globalThis.innerHeight === "number" ? globalThis.innerHeight : Infinity;
-  if (x < 0 || y < 0 || x > width || y > height) return null;
-  if (typeof document.elementFromPoint === "function") {
-    const hit = document.elementFromPoint(x, y);
-    if (!hit) return null;
-    if (hit !== target && !target.contains?.(hit) && !hit.contains?.(target)) {
-      const control = hit.closest?.("a,button,input,select,textarea,label");
-      if (control && control !== target && !target.contains?.(control) && !control.contains?.(target)) return null;
-    }
-  }
-  return {x, y};
-}
-async function movePointer(target, click = false) {
-  if (!target || typeof target.getBoundingClientRect !== "function") return false;
-  let point = null;
-  for (let attempt = 0; attempt < 4 && !point; attempt++) {
-    // Use an instant scroll: ICP's CSS smooth scrolling moved the page under
-    // the pointer and the click landed on an unrelated anchor.
-    target.scrollIntoView?.({block: "center", behavior: "instant"});
-    point = pointerPoint(target);
-    if (!point) await new Promise(resolve => setTimeout(resolve, 80));
-  }
-  if (!point) return false;
-  try {
-    const response = await chrome.runtime.sendMessage({type: "pointer", x: point.x, y: point.y, click});
-    return response?.done === true;
-  } catch { return false; }
-}
 async function act(response) {
   if (phase === "menu" && response.park === true) { menuParked = true; return; }
   if (response.action !== phase) return;
-  const trusted = response.trustedInput === true;
   let procedureChoice = null;
   const enter = async (selector, value) => {
     const field = document.querySelector(selector);
     if (!field) throw new Error("missing_control");
-    if (trusted) await movePointer(field, false);
     if (response.typeDelayMs) await typeLike(field, value, response.typeDelayMs);
     else fill(selector, value);
   };
@@ -290,18 +283,15 @@ async function act(response) {
   if (phase === "province") choose("#form", option => option.textContent.trim() === response.province);
   if (phase === "procedure") {
     verifyOffice();
-    procedureChoice = choose(PROCEDURES, option => /TOMA DE HUELLAS|FINGERPRINTING/i.test(option.textContent));
+    procedureChoice = choose(PROCEDURES, fingerprinting);
   }
   if (phase === "identity") {
     const nie = document.querySelector("#rdbTipoDocNie");
     if (!nie || nie.disabled || nie.type !== "radio") throw new Error("missing_control");
-    if (!nie.checked && trusted) await movePointer(nie, false);
     if (!nie.checked) nie.click();
     if (!nie.checked) throw new Error("unexpected_document_type");
     await enter("#txtIdCitado", response.applicant.nie);
     await enter("#txtDesCitado", response.applicant.name);
-    const country = document.querySelector("#txtPaisNac");
-    if (trusted && country) await movePointer(country);
     choose("#txtPaisNac", option => option.textContent.trim().toUpperCase() === response.applicant.nationality.toUpperCase());
     const year = document.querySelector("#txtAnnoNac");
     if (year && !year.disabled) {
@@ -309,14 +299,12 @@ async function act(response) {
       if (!birthYear && (year.required || year.getAttribute("aria-required") === "true")) throw new Error("missing_birth_year");
       if (birthYear) {
         if (year.tagName === "SELECT") {
-          if (trusted) await movePointer(year);
           choose("#txtAnnoNac", option => option.value === birthYear);
         } else await enter("#txtAnnoNac", birthYear);
       }
     }
   }
-  const button = {province: "#btnAceptar", procedure: "#btnAceptar", information: "#btnEntrar",
-    identity: "#btnEnviar", menu: "#btnEnviar"}[phase];
+  const button = submitButtons[phase];
   if (response.delayMs) await humanPause(response.delayMs);
   if (phase === "procedure") {
     verifyOffice();
@@ -325,32 +313,39 @@ async function act(response) {
   if (phase === "identity" && !document.querySelector("#rdbTipoDocNie")?.checked) throw new Error("unexpected_document_type");
   if (button) {
     const control = document.querySelector(button);
-    if (!control) throw new Error("missing_control");
-    if (phase === "information" && !/\bSIN\s+CL@VE\b/.test(bookingText(control.innerText || control.textContent || control.value))) {
+    if (!control || control.disabled) throw new Error("missing_control");
+    if (phase === "information" && !withoutClave(control)) {
       throw new Error("missing_option");
     }
-    if (phase === "menu" && bookingText(control.value || control.innerText || control.textContent) !== "SOLICITAR CITA") {
+    if (phase === "menu" && !appointmentButton(control)) {
       throw new Error("missing_option");
     }
-    if (trusted) await movePointer(control, false);
     control.click();
   }
 }
-function resultStylesReady() {
-  return document.readyState !== "loading";
-}
 const READY_WAIT_MS = 110000;
+// At document_end, deferred page scripts may still be installing form handlers.
+const navigationEntry = globalThis.performance?.getEntriesByType?.("navigation")[0];
+let waitingForDom = document.readyState === "loading" ||
+  (document.readyState === "interactive" && navigationEntry?.domContentLoadedEventStart === 0);
 async function inspect() {
-  if (reported) return;
+  if (reported || (waitingForDom && document.readyState === "loading")) return;
   const text = document.body?.innerText || "";
   const normalized = normalizedPage(text);
-  const rateLimited = /\bTOO MANY REQUESTS\b|\bDEMASIADAS SOLICITUDES\b/.test(normalized);
+  const rateLimited = navigationEntry?.responseStatus === 429 ||
+    /\bTOO MANY REQUESTS\b|\bDEMASIADAS SOLICITUDES\b/.test(normalized);
+  const forbidden = navigationEntry?.responseStatus === 403 || IcpMonitor.forbiddenPage(document.title || "", text);
   const control = phase === "result" ? null : controls[phase] && document.querySelector(controls[phase]);
-  const missingControl = phase !== "result" && !control;
+  const missingControl = phase !== "result" && (!control || (phase === "menu" && !appointmentButton(control)) ||
+    (phase === "information" && !withoutClave(control)));
   const resultOnFormPage = missingControl && IcpMonitor.hasNoSlotsResult(normalized) &&
     ["province", "procedure", "information", "identity", "menu"].includes(phase);
-  const ready = !rateLimited && (phase === "result" ? resultStylesReady() : !!control);
-  const blocked = phase !== "result" && /REQUEST REJECTED|REQUESTED URL WAS REJECTED|INTRUSION PREVENTION/i.test(text);
+  const blocked = forbidden || /REQUEST REJECTED|REQUESTED URL WAS REJECTED|INTRUSION PREVENTION|ACCESS DENIED|ACCESO DENEGADO/.test(normalized);
+  // A slow deferred script can delay DOMContentLoaded after the result text
+  // is already visible. Keep waiting for form handlers before taking actions.
+  if (waitingForDom && !blocked && !rateLimited && !resultOnFormPage &&
+      !(phase === "result" && IcpMonitor.hasNoSlotsResult(normalized))) return;
+  const ready = !rateLimited && !blocked && (phase === "result" || formReady(control));
   if (!rateLimited && !blocked && !ready && !resultOnFormPage && Date.now() - startedAt < READY_WAIT_MS) return;
   const evidence = phase === "result" && ready ? bookingEvidence() : null;
   const bookingStep = evidence && typeof IcpBooking !== "undefined" ? IcpBooking.stage() : null;
@@ -363,8 +358,12 @@ async function inspect() {
       procedureForm: !!document.querySelector(PROCEDURES),
       bookingControls: !!evidence,
     }) : "form";
-  if (!rateLimited && kind === "attention" && Date.now() - startedAt < READY_WAIT_MS) return;
-  const failureReason = rateLimited ? "rate_limited" : kind === "attention" ? formFailure(text) : null;
+  // A fully loaded, empty availability page is an unconfirmed result.
+  // Allow the site time to render a message after load.
+  const blankResult = phase === "result" && document.readyState === "complete" &&
+    !text.trim() && !evidence && Date.now() - startedAt >= 5000;
+  if (!rateLimited && kind === "attention" && !blankResult && Date.now() - startedAt < READY_WAIT_MS) return;
+  const failureReason = rateLimited ? "rate_limited" : forbidden ? "forbidden" : kind === "attention" ? formFailure(text) : null;
   const identifier = kind === "blocked" || failureReason === "access_denied" ? supportId(text) : null;
   reported = true;
   try {
@@ -392,7 +391,7 @@ function queueInspect() {
   Promise.resolve().then(() => { inspectionQueued = false; dismissCookieBanner(); inspect(); });
 }
 if (typeof MutationObserver !== "undefined" && document.documentElement) {
-  new MutationObserver(queueInspect).observe(document.documentElement, {childList: true, subtree: true,
+  new MutationObserver(queueInspect).observe(document.documentElement, {childList: true, subtree: true, characterData: true,
     attributes: true, attributeFilter: ["disabled", "value", "class", "style", "hidden", "aria-hidden"]});
 }
 if (!phase && /\/(?:acVerFormulario|acVerificaSede|acOfertarCita|acVerificarCita|acGrabarCita)(?:;|$)/.test(location.pathname)) {
@@ -420,8 +419,14 @@ if (!phase && /\/(?:acVerFormulario|acVerificaSede|acOfertarCita|acVerificarCita
   const run = () => continueBooking().catch(() => console.warn("Continue booking manually in the ICP tab."));
   if (document.readyState === "complete") run();
   else addEventListener("load", run, {once: true});
+} else if (waitingForDom) {
+  document.addEventListener("readystatechange", queueInspect);
+  document.addEventListener("DOMContentLoaded", () => {
+    waitingForDom = false;
+    queueInspect();
+  }, {once: true});
 } else {
-  setTimeout(inspect, phase === "result" ? 0 : 100);
+  setTimeout(inspect, 0);
 }
 if (phase === "result" && document.readyState !== "complete") {
   globalThis.addEventListener?.("load", queueInspect, {once: true});

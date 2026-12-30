@@ -4,7 +4,7 @@ let data = null, frozenEvents = null, selected = null, filter = 'result', query 
 let showDisabled = false
 let proxyQuery = ''
 let lastInventory = ''
-let lastEvents = ''
+let visibleEvents = new Map()
 let refreshVersion = 0
 const activeMonitor = () => !!data?.processAlive && !data.pausedByUser && !data.sharedPause && !disconnected
 const isLive = () => activeMonitor() && data.running && !data.stale
@@ -16,8 +16,13 @@ const provider = row => row.category || (row.id.startsWith('DI-')?'dataimpulse':
 const detail = $('detail');
 let drawerTrigger = null;
 const labels = {not_loaded:'Restart to load',checking:'Checking',cooldown:'Cooling down',waiting:'Waiting for next turn',waiting_for_browser:'Waiting to resume',starting:'Starting browser',stopped:'Stopped',disabled:'Disabled',possible_slots:'Possible slot'};
-const time = value => value ? new Date(value).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false,timeZone:'Europe/Madrid'}) : 'Not yet';
-const nepalTime = value => value ? new Date(value).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false,timeZone:'Asia/Kathmandu'}) : 'Not yet';
+const clock = timeZone => new Intl.DateTimeFormat([], {hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false,timeZone});
+const madridClock = clock('Europe/Madrid');
+const nepalClock = clock('Asia/Kathmandu');
+const eventDayFormat = new Intl.DateTimeFormat([], {weekday:'short',year:'numeric',month:'short',day:'numeric',timeZone:'Europe/Madrid'});
+const eventDateFormat = new Intl.DateTimeFormat([], {month:'short',day:'numeric',timeZone:'Europe/Madrid'});
+const time = value => value ? madridClock.format(new Date(value)) : 'Not yet';
+const nepalTime = value => value ? nepalClock.format(new Date(value)) : 'Not yet';
 const el = (tag, className, text) => {const node=document.createElement(tag); if(className)node.className=className;if(text!==undefined)node.textContent=text;return node;};
 function duration(seconds) {seconds=Math.max(0,Math.ceil(seconds));return seconds>=60?`${Math.floor(seconds/60)}m ${String(seconds%60).padStart(2,'0')}s`:`${seconds}s`;}
 function reportAge(timestamp) {
@@ -138,6 +143,8 @@ function renderSummary() {
   $('turn-label').textContent = live ? 'Next turn' : 'Last check (ES)'
   $('reset-countdowns').disabled = busy || !live || data.possibleSlot || !data.countdownResetSupported
   $('reset-help').textContent = 'Clears failure cooldowns. Quarantines stay in effect.'
+  $('reset-pool').disabled = busy || disconnected || data.possibleSlot || data.sharedPause ||
+    (data.processAlive && !data.poolResetSupported)
   $('gap').textContent = Math.ceil(data.targetGap || data.gap || 30)
   $('gap-label').textContent = sharedBrowser ? 'minimum between slot checks' : 'minimum between starts'
   $('interval').textContent = sharedBrowser ? (data.maxParallelFlows || data.workers || 5) : (data.interval || 30)
@@ -149,7 +156,7 @@ function renderSummary() {
   $('transport-mode').textContent = data.availabilityTransport === 'native_browser' ? 'Browser checks' : 'Direct API checks'
   const single = live && data.schedulerMode==='single_proxy'
   $('transport-help').textContent = single ? 'One Chrome session · '+data.proxies.find(row=>row.loaded)?.label :
-    live && sharedBrowser ? (data.maxParallelFlows||5)+' parallel Chrome workers · each flow uses a fresh profile and the next proxy · '+duration(data.postSuccessSeconds||20)+' minimum between successful checks.' : 'Each eligible proxy takes one turn at a time.'
+    live && sharedBrowser ? (data.maxParallelFlows||5)+' parallel workers · one Chrome process · a fresh context for each proxy · '+duration(data.postSuccessSeconds||20)+' minimum between successful checks.' : 'Each eligible proxy takes one turn at a time.'
   const enabled = data.proxies.filter(row=>!row.disabled)
   const latest = data.successfulChecks?.[0]
   const activity = data.checkActivity
@@ -288,47 +295,79 @@ function showFeedback(message,port){
 function renderEvents(){
   if(!data)return;
   const timeline=filter==='result'||filter==='slot';
-  const source=frozenEvents?(timeline?frozenEvents.successfulChecks:frozenEvents.events):(timeline?data.successfulChecks||[]:data.events);
+  const feed = frozenEvents || data;
+  let source = timeline ? feed.successfulChecks || [] : feed.events;
+  if (filter === 'result') {
+    const failures = feed.events.filter(event => event.resultPageError);
+    source = [...source, ...failures].sort((a,b) => Date.parse(b.time) - Date.parse(a.time));
+  }
   const proxyLabels=new Map(data.proxies.map(row=>[row.id,row.label]));
   const events=source.filter(event=>
     (!selected||event.proxy===selected) &&
     (!cityFilter||event.province===cityFilter) &&
-    (filter==='all'||event.kind===filter||(filter==='result'&&event.kind==='slot')) &&
+    (filter==='all'||event.kind===filter||(filter==='result'&&(event.kind==='slot'||event.resultPageError))) &&
     `${event.title} ${event.detail} ${event.proxy||''} ${proxyLabels.get(event.proxy)||''} ${event.province||''}`.toLowerCase().includes(query)
   );
   $('activity-title').textContent = frozenEvents ? 'Activity paused' : 'Activity'
+  const unconfirmed = timeline ? events.filter(event => event.resultPageError).length : 0;
+  const count = events.length - unconfirmed;
   const noun = timeline ? 'result' : 'event'
-  $('event-count').textContent = events.length + ' ' + noun + (events.length === 1 ? '' : 's') + (selected ? ' · ' + (proxyLabels.get(selected) || selected) : '')
+  $('event-count').textContent = count + ' ' + noun + (count === 1 ? '' : 's') +
+    (unconfirmed ? ' · ' + unconfirmed + ' unconfirmed' : '') + (selected ? ' · ' + (proxyLabels.get(selected) || selected) : '')
   $('clear').hidden = !selected
   $('reset-filters').hidden = !query && !cityFilter && !selected && filter==='result'
-  const stream=$('events'),scroll=stream.scrollTop;stream.replaceChildren();stream.classList.toggle('timeline',timeline);
+  const stream=$('events'),scroll=stream.scrollTop;
+  stream.classList.toggle('timeline',timeline);
   stream.setAttribute('aria-label',timeline?'Availability results':'Monitor event log');
+  const next = new Map();
+  const add = (key, create) => {
+    next.set(key, visibleEvents.get(key) || create());
+  };
   let day=null;
   for(const event of events){
-    const eventDay=new Date(event.time).toLocaleDateString([],{weekday:'short',year:'numeric',month:'short',day:'numeric',timeZone:'Europe/Madrid'});
-    if(timeline&&day!==eventDay){stream.append(el('h3','timeline-day',eventDay));day=eventDay;}
-    const np=nepalTime(event.time), es=time(event.time);
-    const item=el('article',`event ${event.kind}`),timestamp=el('time','',`${np} NP`);timestamp.dateTime=event.time;
-    timestamp.setAttribute('aria-label',`Nepal (Kathmandu): ${np}; Spain (Madrid): ${es}`);
-    timestamp.append(el('small','timezone-spain',`${es} ES`));
-    timestamp.append(el('small','',new Date(event.time).toLocaleDateString([],{month:'short',day:'numeric',timeZone:'Europe/Madrid'})));
-    const icon=el('span','event-icon',{error:'!',result:'✓',slot:'★',step:'›',start:'↗',system:'·'}[event.kind]||'·');icon.setAttribute('aria-hidden','true');
-    const content=el('div'),title=el('div','event-title');title.append(el('span','',event.title));
-    if(event.proxy){const label=proxyLabels.get(event.proxy)||event.proxy;const port=el('button','event-port',label);port.dataset.port=event.proxy;port.setAttribute('aria-label',`Filter ${label}`);title.append(port);}
-    const description = timeline
-      ? [event.province, event.checkNumber && 'Check #' + event.checkNumber, event.detail === 'Final availability result' ? '' : event.detail].filter(Boolean).join(' · ')
-      : event.detail
-    content.append(title, el('p','',description))
-    item.append(timestamp,icon,content)
-    stream.append(item)
+    const eventDay = timeline && eventDayFormat.format(new Date(event.time));
+    if(timeline && day !== eventDay){
+      add('day:'+eventDay, () => el('h3','timeline-day',eventDay));
+      day=eventDay;
+    }
+    const label = proxyLabels.get(event.proxy) || event.proxy;
+    const key = JSON.stringify([timeline,event.id,event.time,event.kind,event.title,event.detail,event.province,event.checkNumber,label]);
+    add(key, () => eventRow(event, label, timeline));
   }
   if(!events.length){
     const message=
       filter==='slot'?'No possible appointments in recent history.':
       timeline?'No completed checks match these filters.':'No matching events. Try another filter.';
-    stream.append(el('p','empty',message));
+    add(message, () => el('p','empty',message));
   }
+  for (const [key,node] of visibleEvents) {
+    if (!next.has(key)) node.remove();
+  }
+  let current = stream.firstChild;
+  for (const node of next.values()) {
+    if (node !== current) stream.insertBefore(node, current);
+    current = node.nextSibling;
+  }
+  visibleEvents = next;
   stream.scrollTop=scroll;
+}
+function eventRow(event, label, timeline) {
+  const np=nepalTime(event.time), es=time(event.time);
+  const item=el('article',`event ${event.kind}`),timestamp=el('time','',`${np} NP`);timestamp.dateTime=event.time;
+  timestamp.setAttribute('aria-label',`Nepal (Kathmandu): ${np}; Spain (Madrid): ${es}`);
+  timestamp.append(el('small','timezone-spain',`${es} ES`));
+  timestamp.append(el('small','',eventDateFormat.format(new Date(event.time))));
+  const icon=el('span','event-icon',{error:'!',result:'✓',slot:'★',step:'›',start:'↗',system:'·'}[event.kind]||'·');icon.setAttribute('aria-hidden','true');
+  const content=el('div'),title=el('div','event-title');title.append(el('span','',event.title));
+  if(event.proxy){const port=el('button','event-port',label);port.dataset.port=event.proxy;port.setAttribute('aria-label',`Filter ${label}`);title.append(port);}
+  const description = timeline && event.resultPageError
+    ? [event.province, 'Availability unconfirmed', event.detail].filter(Boolean).join(' · ')
+    : timeline
+    ? [event.province, event.checkNumber && 'Check #' + event.checkNumber, event.detail === 'Final availability result' ? '' : event.detail].filter(Boolean).join(' · ')
+    : event.detail
+  content.append(title, el('p','',description))
+  item.append(timestamp,icon,content)
+  return item
 }
 async function loadStatus() {
   const version = ++refreshVersion
@@ -346,11 +385,7 @@ async function loadStatus() {
       renderProxies()
       lastInventory = inventory
     } else if (detail.open) renderDetail()
-    const events = JSON.stringify([data.events,data.successfulChecks])
-    if (!frozenEvents && lastEvents !== events) {
-      renderEvents()
-      lastEvents = events
-    }
+    if (!frozenEvents) renderEvents()
   } catch {
     if (version !== refreshVersion) return
     disconnected = true
@@ -403,6 +438,11 @@ document.addEventListener('keydown',event=>{
 
 $('show-ready').addEventListener('change',renderLiveSessions);
 $('reset-countdowns').addEventListener('click',()=>command('reset-countdowns'));
+$('reset-pool').addEventListener('click',()=>{
+  if (!window.confirm('Reset all proxy check counts to zero and clear proxy cooldowns and quarantines? Active checks will finish normally. ICP pauses and history will be preserved.')) return
+  $('reset-pool').closest('details').open = false
+  command('reset-pool')
+})
 $('apply-location').addEventListener('click',()=>command('location',null,$('location-mode').value));
 $('city-filter').addEventListener('change',event=>{cityFilter=event.target.value;renderEvents();});
 $('proxy-provider').addEventListener('change',event=>{

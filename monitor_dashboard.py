@@ -17,13 +17,14 @@ import re
 import time
 import webbrowser
 from datetime import datetime
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 from cita_monitor import SESSION_TAG_PREFIX, SUPPORT_ID_PATTERN, load_proxies, proxy_tags
 from monitor_settings import (LOCATION_MODES, MIN_CHECK_INTERVAL_SECONDS, SESSION_PROXY_HOSTS, browser_request_path, countdown_not_before, disabled_marker, read_location,
-                              quarantine_reset_path, request_quarantine_reset, reset_countdowns, set_proxies_disabled, set_proxy_disabled, write_location)
+                              quarantine_reset_path, read_pool_reset, request_pool_reset, request_quarantine_reset, reset_countdowns, set_proxies_disabled, set_proxy_disabled, write_location)
 from booking_preferences import prepare_once, read_booking, write_preferences
 from cita_monitor import load_email_settings, save_email_settings, send_slot_email
 from client_roster import ClientRoster
@@ -32,7 +33,7 @@ from monitor_settings import (initialize_location, lock_proxy_settings, monitor_
                               runtime_province, write_schedule_settings)
 from sqlite_database import open_database
 from monitor_alerts import alert_status, check_alerts, public_evidence, read_json
-from proxy_monitor import downloaded_browser
+from proxy_monitor import Controller, downloaded_browser
 
 from monitor_paths import FROZEN, ROOT
 
@@ -71,6 +72,8 @@ def number(value):
 
 def describe_event(message):
     """Generate display text from known events; never publish arbitrary log text."""
+    if message == 'Pool reset. Proxy cooldowns, quarantines and check counts cleared.':
+        return 'system', 'Pool reset', 'Proxy cooldowns, quarantines and check counts cleared'
     pause = re.fullmatch(r'ICP rejected (?:access|requests across several endpoints)\. New checks and preparation paused for (five|5|30) minutes\.', message)
     if pause:
         minutes = 30 if pause[1] == '30' else 5
@@ -114,7 +117,7 @@ def describe_event(message):
         return ('system' if match[3] == 'other' else 'error'), f'{reason}: {match[1].replace("_", " ")}', target
     if message.startswith('Monitoring paused:'):
         if message.startswith('Monitoring paused: ICP returned 429 Too Many Requests'):
-            return 'error', 'Site rate limit (429)', 'All checks are paused during the site cooldown.'
+            return 'error', 'Site rate limit (429)', 'Proxy quarantined; repeated 429s pause the whole pool.'
         support = re.search(rf'(?:^|\. )Support ID: ({SUPPORT_ID_PATTERN})\.', message)
         identifier = support[1] if support else None
         if 'local direct-check setup' in message:
@@ -127,7 +130,7 @@ def describe_event(message):
         if page_load:
             delay = f'Attempt ended after {page_load[1]} seconds; failure cooldown applies'
             return 'error', 'Page did not load', f'{detail}. {delay}' if phase else delay
-        if 'browser navigation failed' in message:
+        if 'browser navigation failed' in message.lower():
             return 'error', 'Browser could not load the page', detail
         if 'form preparation did not finish within' in message:
             return 'error', 'Form preparation timed out', 'Failure cooldown applies'
@@ -137,6 +140,8 @@ def describe_event(message):
             return 'error', 'Expected form not found', detail
         if 'rejected' in message.lower() or 'blocked' in message.lower() or 'access-denied' in message.lower():
             rejected = detail if phase else 'Failure cooldown applies'
+            if message.startswith('Monitoring paused: ICP rejected access (HTTP 403 Forbidden)'):
+                rejected = f'HTTP 403 Forbidden · {rejected}'
             return 'error', 'Site rejected the request', f'{rejected} · ICP support ID {identifier}' if identifier else rejected
         if 'ICP returned an empty document' in message:
             return 'error', 'Site returned an empty page', detail
@@ -368,6 +373,18 @@ def read_events(path, limit=500):
     if legacy_province not in {'Madrid', 'Barcelona'}:
         legacy_province = None
     try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return []
+    version = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    events = _parsed_events(path, version, legacy_province)
+    return [event.copy() for event in (events[:limit] if limit else events)]
+
+
+@lru_cache(maxsize=4)
+def _parsed_events(path, version, legacy_province):
+    """Parse the retained log tail once for all dashboard polls of this version."""
+    try:
         with path.open('rb') as handle:
             handle.seek(0, 2)
             start = max(0, handle.tell() - 262144)
@@ -386,6 +403,10 @@ def read_events(path, limit=500):
         if not match:
             continue
         tag = match[2]
+        if not tag and match[3] == 'Pool reset. Proxy cooldowns, quarantines and check counts cleared.':
+            previous_counts.clear()
+            advanced_counts.clear()
+            completed_results.clear()
         identifier = proxy_id(tag) if tag else None
         if tag and not identifier:
             continue
@@ -419,9 +440,10 @@ def read_events(path, limit=500):
             kind, title, detail = 'system', 'Previous result restored', 'Saved result; no new availability check completed'
         events.append({'id': hashlib.sha256(line.encode()).hexdigest()[:20], 'time': timestamp,
                        'proxy': identifier, 'kind': kind, 'title': title, 'detail': detail,
+                       'resultPageError': kind == 'error' and 'on the result page' in match[3],
                        'province': province_match[1] if province_match else legacy_province if count is not None else None,
                        'completedCheck': completed_check, 'checkNumber': count if completed_check else None})
-    return (events[-limit:] if limit else events)[::-1]
+    return events[::-1]
 
 
 def read_health(runtime):
@@ -525,10 +547,17 @@ def snapshot(runtime, source=None, configured=None, categories=None):
     configured = configured or {}
     categories = categories or {}
     reported = source.get('proxies', {})
+    reset_at = read_pool_reset(runtime)
+    reset_pending = reset_at > (number(source.get('poolResetAt')) or 0)
     rows = []
     rows_by_tag = {}
     for tag in dict.fromkeys([*reported, *configured]):
         row = reported.get(tag, {})
+        if reset_pending and isinstance(row, dict):
+            row = {**row, 'checks': 0, 'retryAt': None, 'nextCheckAt': None,
+                   'quarantineUntil': 0, 'consecutiveCheckFailures': 0}
+            if row.get('mode') == 'cooldown':
+                row['mode'] = 'waiting' if row.get('browserAlive') else 'waiting_for_browser'
         loaded = tag in reported
         identifier = proxy_id(tag)
         if not identifier or not isinstance(row, dict):
@@ -588,11 +617,15 @@ def snapshot(runtime, source=None, configured=None, categories=None):
         statuses = read_json(runtime / 'status.json')
     except (OSError, ValueError):
         statuses = {}
+    if reset_pending:
+        statuses = {tag: {**row, 'checks': 0}
+                    if isinstance(row, dict) and (row.get('poolResetAt') or 0) < reset_at else row
+                    for tag, row in statuses.items()}
     events = reconcile_check_events(read_events(runtime / 'monitor.log', limit=None),
                                     rows_by_tag, statuses, proxy_id(source.get('possibleSlotProxy') or ''))
     successful_checks = [event for event in events if event['completedCheck']][:500]
     starts = [event for event in events if event['kind'] == 'start']
-    recent_since = time.time() - 900
+    recent_since = max(time.time() - 900, reset_at / 1000)
     recent = lambda event: datetime.fromisoformat(event['time']).timestamp() >= recent_since
     start_gap = ((datetime.fromisoformat(starts[0]['time']) - datetime.fromisoformat(starts[1]['time'])).total_seconds()
                  if len(starts) >= 2 else None)
@@ -611,6 +644,8 @@ def snapshot(runtime, source=None, configured=None, categories=None):
             'locationMode': read_location(runtime),
             'availabilityTransport': next(iter(transports)) if len(transports) == 1 else None,
             'countdownResetSupported': source.get('countdownResetSupported') == 2,
+            'poolResetSupported': source.get('poolResetSupported') is True,
+            'poolResetAt': reset_at,
             'openProxySupported': source.get('openProxySupported') is True,
             'schedulerMode': source.get('schedulerMode'),
             'nextPoolTurnAt': number(source.get('nextPoolTurnAt')),
@@ -1115,10 +1150,27 @@ class MonitorControl:
                 if not pid or state['stale'] or not state['bookingTabOpen'] or not check:
                     raise MonitorUnavailable('The original ICP booking tab is unavailable.')
                 return self.open_booking_tab(winner, check)
-            if pause and action in {'start', 'start-single', 'check', 'open-proxy', 'reset-countdowns'}:
+            if pause and action in {'start', 'start-single', 'check', 'open-proxy', 'reset-countdowns', 'reset-pool'}:
                 raise MonitorUnavailable('All computers are paused for a possible appointment. Review Booking first.')
             if state['possibleSlot']:
                 raise ValueError('A possible slot needs review. Keep its browser open; controls are locked.')
+            if action == 'reset-pool':
+                if pid and not state['poolResetSupported']:
+                    raise MonitorUnavailable('Restart the monitor to enable Reset pool.')
+                if pid:
+                    request_pool_reset(self.runtime)
+                else:
+                    with (self.runtime / 'monitor.pid').open('a+') as lock:
+                        try:
+                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError as error:
+                            raise MonitorUnavailable('The monitor is starting. Try again shortly.') from error
+                        controller = Controller(self.runtime)
+                        if controller.found_proxy:
+                            raise MonitorUnavailable('Review the possible appointment before resetting the pool.')
+                        request_pool_reset(self.runtime)
+                        controller.sync_pool_reset([])
+                return 'Pool reset requested. Check counts, proxy cooldowns and quarantines will clear.'
             if action == 'reset-countdowns':
                 if not pid or not state['running'] or not state['countdownResetSupported']:
                     raise ValueError('Start an updated monitor before resetting countdowns.')
@@ -1477,7 +1529,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if not 0 < length <= 128:
                 raise ValueError('Invalid command size.')
             data = json.loads(self.rfile.read(length))
-            actions = {'start', 'start-single', 'stop', 'check', 'open-proxy', 'location', 'booking-browser', 'release-slot-pause', 'disable-proxy', 'enable-proxy', 'reset-countdowns', 'reset-quarantine'}
+            actions = {'start', 'start-single', 'stop', 'check', 'open-proxy', 'location', 'booking-browser', 'release-slot-pause', 'disable-proxy', 'enable-proxy', 'reset-countdowns', 'reset-quarantine', 'reset-pool'}
             if not isinstance(data, dict) or set(data) - {'action', 'port', 'mode'} or data.get('action') not in actions:
                 raise ValueError('Invalid command.')
             if data.get('action') == 'location' and data.get('mode') not in LOCATION_MODES:
